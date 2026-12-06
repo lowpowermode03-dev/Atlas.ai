@@ -1,0 +1,473 @@
+{
+  "registry_version": "1.0.0",
+  "note": "All parameter counts in this registry are COMPUTED from the architecture fields by scripts/calc_params.py. No entry in this registry has trained weights in this repository. status='architecture_specified' means the architecture, training configuration and evaluation harness exist; weights_present=false until a training run produces a checkpoint that is committed to model storage and evaluated. The platform never reports a model as serving when no checkpoint is loaded.",
+  "models": [
+    {
+      "id": "atlas-1.0",
+      "display_name": "Atlas 1.0",
+      "generation": 1,
+      "kind": "general-purpose",
+      "status": "architecture_specified",
+      "weights_present": false,
+      "serving_available": false,
+      "description": "First generation Atlas foundation model: general conversation, basic reasoning, writing and summarization, general knowledge, instruction following.",
+      "strengths": [
+        "General conversation",
+        "Basic reasoning",
+        "Writing and summarization",
+        "General knowledge",
+        "Instruction following"
+      ],
+      "modalities": [
+        "text"
+      ],
+      "context_length": 8192,
+      "architecture": {
+        "architecture_type": "decoder_transformer_swiglu",
+        "hidden_size": 2048,
+        "num_layers": 24,
+        "num_heads": 16,
+        "num_kv_heads": 8,
+        "head_dim": 128,
+        "intermediate_size": 5504,
+        "vocab_size": 32000,
+        "tie_embeddings": false,
+        "max_position_embeddings": 8192,
+        "vision_params": 0
+      },
+      "training_config": "models/atlas-1.0/training.yaml",
+      "eval_results": null,
+      "checkpoints": [],
+      "release_history": [
+        {
+          "version": "1.0.0-spec",
+          "status": "specified_not_trained",
+          "date": null
+        }
+      ],
+      "license": "Apache-2.0",
+      "computed_params": {
+        "embed": 65536000,
+        "per_layer": 46403584,
+        "attn_per_layer": 12582912,
+        "mlp_per_layer": 33816576,
+        "lm_head": 65536000,
+        "language_params": 1244760064,
+        "vision_params": 0,
+        "total_params": 1244760064
+      },
+      "total_params_computed": 1244760064
+    },
+    {
+      "id": "atlas-2.0",
+      "display_name": "Atlas 2.0",
+      "generation": 2,
+      "kind": "general-purpose",
+      "status": "architecture_specified",
+      "weights_present": false,
+      "serving_available": false,
+      "description": "Second generation: improved reasoning and instruction following, stronger writing and mathematics, better conversational memory and response quality.",
+      "strengths": [
+        "Improved reasoning",
+        "Better instruction following",
+        "Stronger writing",
+        "Improved mathematics",
+        "Better conversational memory",
+        "Improved response quality"
+      ],
+      "modalities": [
+        "text"
+      ],
+      "context_length": 16384,
+      "architecture": {
+        "architecture_type": "decoder_transformer_swiglu",
+        "hidden_size": 2560,
+        "num_layers": 32,
+        "num_heads": 20,
+        "num_kv_heads": 8,
+        "head_dim": 128,
+        "intermediate_size": 6912,
+        "vocab_size": 32000,
+        "tie_embeddings": false,
+        "max_position_embeddings": 16384,
+        "vision_params": 0
+      },
+      "training_config": "models/atlas-2.0/training.yaml",
+      "eval_results": null,
+      "checkpoints": [],
+      "release_history": [
+        {
+          "version": "2.0.0-spec",
+          "status": "specified_not_trained",
+          "date": null
+        }
+      ],
+      "license": "Apache-2.0",
+      "computed_params": {
+        "embed": 81920000,
+        "per_layer": 71439360,
+        "attn_per_layer": 18350080,
+        "mlp_per_layer": 53084160,
+        "lm_head": 81920000,
+        "language_params": 2449902080,
+        "vision_params": 0,
+        "total_params": 2449902080
+      },
+      "total_params_computed": 2449902080
+    },
+    {
+      "id": "atlas-3.0",
+      "display_name": "Atlas 3.0",
+      "generation": 3,
+      "kind": "general-purpose",
+      "status": "architecture_specified",
+      "weights_present": false,
+      "serving_available": false,
+      "description": "Third generation: advanced reasoning, stronger problem solving and analysis, more accurate answers, long-context capabilities, improved multilingual support.",
+      "strengths": [
+        "Advanced reasoning",
+        "Stronger problem solving",
+        "Better analysis",
+        "More accurate answers",
+        "Long-context capabilities",
+        "Improved multilingual support"
+      ],
+      "modalities": [
+        "text"
+      ],
+      "context_length": 32768,
+      "architecture": {
+        "architecture_type": "decoder_transformer_swiglu",
+        "hidden_size": 3584,
+        "num_layers": 40,
+        "num_heads": 28,
+        "num_kv_heads": 8,
+        "head_dim": 128,
+        "intermediate_size": 9728,
+        "vocab_size": 50257,
+        "tie_embeddings": false,
+        "max_position_embeddings": 32768,
+        "vision_params": 0
+      },
+      "training_config": "models/atlas-3.0/training.yaml",
+      "eval_results": null,
+      "checkpoints": [],
+      "release_history": [
+        {
+          "version": "3.0.0-spec",
+          "status": "specified_not_trained",
+          "date": null
+        }
+      ],
+      "license": "Apache-2.0",
+      "computed_params": {
+        "embed": 180121088,
+        "per_layer": 137632768,
+        "attn_per_layer": 33030144,
+        "mlp_per_layer": 104595456,
+        "lm_head": 180121088,
+        "language_params": 5865556480,
+        "vision_params": 0,
+        "total_params": 5865556480
+      },
+      "total_params_computed": 5865556480
+    },
+    {
+      "id": "atlas-4.0",
+      "display_name": "Atlas 4.0",
+      "generation": 4,
+      "kind": "general-purpose",
+      "status": "architecture_specified",
+      "weights_present": false,
+      "serving_available": false,
+      "description": "Fourth generation: advanced general intelligence capabilities, complex reasoning, advanced mathematical problem solving, research assistance, multimodal capabilities including image understanding and document analysis, improved tool usage.",
+      "strengths": [
+        "Advanced general intelligence",
+        "Complex reasoning",
+        "Advanced mathematics",
+        "Research assistance",
+        "Image understanding",
+        "Document analysis",
+        "Improved tool usage"
+      ],
+      "modalities": [
+        "text",
+        "image"
+      ],
+      "context_length": 65536,
+      "architecture": {
+        "architecture_type": "decoder_transformer_swiglu_multimodal",
+        "hidden_size": 4096,
+        "num_layers": 48,
+        "num_heads": 32,
+        "num_kv_heads": 8,
+        "head_dim": 128,
+        "intermediate_size": 11008,
+        "vocab_size": 50257,
+        "tie_embeddings": false,
+        "max_position_embeddings": 65536,
+        "vision_params": 400000000,
+        "vision_tower": "ViT-L/14 projector (400M target budget, counted separately)"
+      },
+      "training_config": "models/atlas-4.0/training.yaml",
+      "eval_results": null,
+      "checkpoints": [],
+      "release_history": [
+        {
+          "version": "4.0.0-spec",
+          "status": "specified_not_trained",
+          "date": null
+        }
+      ],
+      "license": "Apache-2.0",
+      "computed_params": {
+        "embed": 205852672,
+        "per_layer": 177217536,
+        "attn_per_layer": 41943040,
+        "mlp_per_layer": 135266304,
+        "lm_head": 205852672,
+        "language_params": 8918151168,
+        "vision_params": 400000000,
+        "total_params": 9318151168
+      },
+      "total_params_computed": 9318151168
+    },
+    {
+      "id": "atlas-5.0",
+      "display_name": "Atlas 5.0",
+      "generation": 5,
+      "kind": "general-purpose",
+      "status": "architecture_specified",
+      "weights_present": false,
+      "serving_available": false,
+      "description": "Flagship Atlas foundation model: strong general intelligence, advanced reasoning, multimodal understanding, long-context processing, advanced mathematics, research and analysis, writing and creativity, complex instruction following, tool orchestration, improved reliability and stronger factual accuracy.",
+      "strengths": [
+        "Strong general intelligence",
+        "Advanced reasoning",
+        "Multimodal understanding",
+        "Long-context processing",
+        "Advanced mathematics",
+        "Research and analysis",
+        "Writing and creativity",
+        "Complex instruction following",
+        "Tool orchestration",
+        "Improved reliability",
+        "Stronger factual accuracy"
+      ],
+      "modalities": [
+        "text",
+        "image"
+      ],
+      "context_length": 131072,
+      "architecture": {
+        "architecture_type": "decoder_transformer_swiglu_multimodal",
+        "hidden_size": 5120,
+        "num_layers": 56,
+        "num_heads": 40,
+        "num_kv_heads": 8,
+        "head_dim": 128,
+        "intermediate_size": 13824,
+        "vocab_size": 50257,
+        "tie_embeddings": false,
+        "max_position_embeddings": 131072,
+        "vision_params": 630000000,
+        "vision_tower": "ViT-H projector (630M target budget, counted separately)"
+      },
+      "training_config": "models/atlas-5.0/training.yaml",
+      "eval_results": null,
+      "checkpoints": [],
+      "release_history": [
+        {
+          "version": "5.0.0-spec",
+          "status": "specified_not_trained",
+          "date": null
+        }
+      ],
+      "license": "Apache-2.0",
+      "computed_params": {
+        "embed": 257315840,
+        "per_layer": 275261440,
+        "attn_per_layer": 62914560,
+        "mlp_per_layer": 212336640,
+        "lm_head": 257315840,
+        "language_params": 15929277440,
+        "vision_params": 630000000,
+        "total_params": 16559277440
+      },
+      "total_params_computed": 16559277440
+    },
+    {
+      "id": "atlas-codex",
+      "display_name": "Atlas Codex",
+      "generation": null,
+      "kind": "software-engineering",
+      "status": "architecture_specified",
+      "weights_present": false,
+      "serving_available": false,
+      "description": "Dedicated software engineering model. ONE unified decoder trained on a mixed-language corpus (not per-language chatbots), targeting 10,000,000,000 parameters. The computed count for this exact architecture is 9,999,843,840 (see scripts/calc_params.py). This is a target architecture: no 10B weights exist in this repo and none are claimed. A smaller atlas-dev-tiny configuration exists only to smoke-test the training pipeline on CPU and is never presented as Codex.",
+      "strengths": [
+        "Full application generation",
+        "Complete website, backend, frontend, mobile, desktop and game development assistance",
+        "Database architecture and API development",
+        "DevOps, cloud infrastructure and cybersecurity defense",
+        "Code optimization, debugging, refactoring and migration",
+        "Automated testing and documentation generation",
+        "Repository-level cross-file reasoning via the Codex agent and indexer"
+      ],
+      "modalities": [
+        "text"
+      ],
+      "context_length": 65536,
+      "architecture": {
+        "architecture_type": "decoder_transformer_swiglu",
+        "hidden_size": 4608,
+        "num_layers": 43,
+        "num_heads": 36,
+        "num_kv_heads": 8,
+        "head_dim": 128,
+        "intermediate_size": 12288,
+        "vocab_size": 50257,
+        "tie_embeddings": false,
+        "max_position_embeddings": 65536,
+        "vision_params": 0
+      },
+      "target_params": 10000000000,
+      "programming_languages": [
+        "Python",
+        "JavaScript",
+        "TypeScript",
+        "Java",
+        "C",
+        "C++",
+        "C#",
+        "Go",
+        "Rust",
+        "PHP",
+        "Ruby",
+        "Swift",
+        "Kotlin",
+        "Dart",
+        "Lua",
+        "R",
+        "Julia",
+        "Scala",
+        "Perl",
+        "Elixir",
+        "Haskell",
+        "SQL",
+        "Bash",
+        "PowerShell",
+        "Assembly",
+        "Solidity",
+        "Objective-C",
+        "Zig",
+        "HTML",
+        "CSS",
+        "WebAssembly",
+        "JSON",
+        "YAML",
+        "XML",
+        "Markdown",
+        "GraphQL",
+        "Shell scripting"
+      ],
+      "frameworks_and_platforms": [
+        "React",
+        "Next.js",
+        "Vue",
+        "Angular",
+        "Svelte",
+        "Node.js",
+        "Express",
+        "FastAPI",
+        "Django",
+        "Flask",
+        "Spring Boot",
+        "Laravel",
+        ".NET",
+        "Unity",
+        "Unreal Engine",
+        "Godot",
+        "React Native",
+        "Flutter",
+        "Electron",
+        "Vite",
+        "Tailwind CSS"
+      ],
+      "training_config": "models/atlas-codex/training.yaml",
+      "eval_results": null,
+      "checkpoints": [],
+      "release_history": [
+        {
+          "version": "codex-10b-spec",
+          "status": "specified_not_trained",
+          "date": null
+        }
+      ],
+      "license": "Apache-2.0",
+      "computed_params": {
+        "embed": 231584256,
+        "per_layer": 221783040,
+        "attn_per_layer": 51904512,
+        "mlp_per_layer": 169869312,
+        "lm_head": 231584256,
+        "language_params": 9999843840,
+        "vision_params": 0,
+        "total_params": 9999843840
+      },
+      "total_params_computed": 9999843840
+    },
+    {
+      "id": "atlas-dev-tiny",
+      "display_name": "Atlas Dev Tiny (development only)",
+      "generation": null,
+      "kind": "development-smoke-test",
+      "status": "development_only",
+      "weights_present": false,
+      "serving_available": false,
+      "description": "Tiny CPU-trainable configuration used ONLY to smoke-test the training/inference pipeline end-to-end. It is not Atlas 1.0-5.0 and it is not Codex. Never exposed as a production model in the selector.",
+      "strengths": [
+        "Pipeline smoke testing on CPU"
+      ],
+      "modalities": [
+        "text"
+      ],
+      "context_length": 512,
+      "architecture": {
+        "architecture_type": "decoder_transformer_swiglu",
+        "hidden_size": 512,
+        "num_layers": 8,
+        "num_heads": 8,
+        "num_kv_heads": 4,
+        "head_dim": 64,
+        "intermediate_size": 1376,
+        "vocab_size": 32000,
+        "tie_embeddings": false,
+        "max_position_embeddings": 512,
+        "vision_params": 0
+      },
+      "training_config": "models/atlas-dev-tiny/training.yaml",
+      "eval_results": null,
+      "checkpoints": [],
+      "release_history": [
+        {
+          "version": "dev-tiny-spec",
+          "status": "development_only",
+          "date": null
+        }
+      ],
+      "license": "Apache-2.0",
+      "computed_params": {
+        "embed": 16384000,
+        "per_layer": 2900992,
+        "attn_per_layer": 786432,
+        "mlp_per_layer": 2113536,
+        "lm_head": 16384000,
+        "language_params": 55976448,
+        "vision_params": 0,
+        "total_params": 55976448
+      },
+      "total_params_computed": 55976448
+    }
+  ]
+}

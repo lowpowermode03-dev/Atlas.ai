@@ -1,0 +1,28 @@
+# Backend hosting for the Atlas API gateway (separate from the Vercel frontend,
+# as required: Vercel serves the SPA, this service runs the API).
+services:
+  - type: web
+    name: atlas-api
+    runtime: node
+    plan: starter
+    rootDir: apps/api
+    buildCommand: npm install && npm run build
+    startCommand: node dist/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: FRONTEND_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: INFERENCE_URL
+        sync: false
+      - key: ATLAS_INTERNAL_TOKEN
+        sync: false

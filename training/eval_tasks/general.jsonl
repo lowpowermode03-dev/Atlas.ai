@@ -1,0 +1,3 @@
+{"prompt": "What is the capital of France?", "expected": "Paris", "suite": "general"}
+{"prompt": "What is 17 + 25?", "expected": "42", "suite": "general"}
+{"prompt": "Summarize in one word: photosynthesis converts sunlight into chemical energy.", "expected": "Photosynthesis", "suite": "general"}

@@ -1,0 +1,23 @@
+# Training configuration for atlas-dev-tiny — target/specification, NOT a completed run.
+# No training run has been executed for this model in this repository.
+model_id: atlas-dev-tiny
+architecture: models/atlas-dev-tiny/config.json
+computed_params: 55976448
+data:
+  corpus: tiny_text_smoke_corpus
+  target_tokens_billions: 0.002
+  note: "Corpus must be assembled from licensed/permissively-usable sources; see training/prepare_data.py"
+training:
+  precision: fp32
+  learning_rate: 0.001
+  batch_tokens: 8192
+  optimizer: adamw_torch_fused
+  schedule: cosine_with_warmup
+  gradient_checkpointing: true
+  parallelism: "FSDP (PyTorch) / DeepSpeed ZeRO-3 via training/deepspeed_config.json"
+  target_hardware: "CPU (development smoke test only)"
+  checkpointing: "save safetensors per epoch + on improvement; resume supported"
+  seed: 1729
+serving:
+  runtime: "vLLM (services/inference) or Transformers fallback"
+  quantization: "fp8/int8 weights-only after evaluation; never before eval"

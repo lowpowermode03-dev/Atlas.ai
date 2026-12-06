@@ -1,0 +1,23 @@
+# Training configuration for atlas-4.0 — target/specification, NOT a completed run.
+# No training run has been executed for this model in this repository.
+model_id: atlas-4.0
+architecture: models/atlas-4.0/config.json
+computed_params: 9318151168
+data:
+  corpus: general_multimodal_image_text_docs
+  target_tokens_billions: 600
+  note: "Corpus must be assembled from licensed/permissively-usable sources; see training/prepare_data.py"
+training:
+  precision: bf16
+  learning_rate: 0.00012
+  batch_tokens: 1048576
+  optimizer: adamw_torch_fused
+  schedule: cosine_with_warmup
+  gradient_checkpointing: true
+  parallelism: "FSDP (PyTorch) / DeepSpeed ZeRO-3 via training/deepspeed_config.json"
+  target_hardware: "64xH100 (target)"
+  checkpointing: "save safetensors per epoch + on improvement; resume supported"
+  seed: 1729
+serving:
+  runtime: "vLLM (services/inference) or Transformers fallback"
+  quantization: "fp8/int8 weights-only after evaluation; never before eval"
