@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { loadRegistry, getModel, selectableModels } from "../lib/registry.js";
 import { db, dbConfigured } from "../lib/db.js";
-import { inferenceHealth, inferenceLoad, inferenceUnload } from "../lib/inference.js";
+import { inferenceHealth, inferenceConfigured, inferenceLoad, inferenceUnload } from "../lib/inference.js";
 import { requireAuth, requireAdmin, type AuthedRequest } from "../lib/auth.js";
 
 const r = Router();
@@ -25,6 +25,7 @@ r.get("/", async (_req, res) => {
   res.json({
     registry_version: reg.version,
     native_inference_available: health.native_inference_available,
+    inference_configured: inferenceConfigured,
     inference_note: health.note || null,
     models: selectableModels().map((m) => ({
       id: m.id, display_name: m.display_name, generation: m.generation, kind: m.kind,

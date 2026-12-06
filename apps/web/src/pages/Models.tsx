@@ -14,7 +14,7 @@ interface ModelRow {
 }
 
 export default function Models() {
-  const { data, error, loading, reload } = useApi<{ models: ModelRow[]; inference_note: string | null }>("/models");
+  const { data, error, loading, reload } = useApi<{ models: ModelRow[]; inference_note: string | null; inference_configured?: boolean; native_inference_available?: boolean }>("/models");
   const { health } = useHealth();
   const [detail, setDetail] = useState<ModelRow | null>(null);
   const models = (data?.models || []).filter((m) => m.id !== "atlas-dev-tiny");
@@ -30,7 +30,11 @@ export default function Models() {
           </p>
         </div>
         <Badge tone={health?.inference.native_available ? "ok" : "warn"}>
-          {health?.inference.native_available ? "native inference online" : "no checkpoint serving"}
+          {health?.inference.native_available
+            ? "native inference online"
+            : health?.inference.configured === false
+              ? "no inference host attached"
+              : "no checkpoint serving"}
         </Badge>
       </div>
 
@@ -71,8 +75,12 @@ export default function Models() {
         </table>
       </div>
 
-      {data?.inference_note ? (
-        <p className="mt-3 rounded border border-ink-700 bg-ink-900 px-3 py-2 text-2xs leading-relaxed text-ink-400">{data.inference_note}</p>
+      {data?.inference_note && !data.native_inference_available ? (
+        <p className="mt-3 rounded border border-ink-700 bg-ink-900 px-3 py-2 text-2xs leading-relaxed text-ink-400">
+          {data.inference_configured === false
+            ? "No GPU inference host is attached to this deployment, so no checkpoint is being served. The model definitions below are real registry data; weights appear here only once a trained checkpoint exists."
+            : data.inference_note}
+        </p>
       ) : null}
 
       <Section title="Comparisons across generations" description="Each generation targets a distinct capability tier with its own architecture.">

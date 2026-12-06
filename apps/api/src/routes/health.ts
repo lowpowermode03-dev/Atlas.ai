@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { db, dbConfigured } from "../lib/db.js";
-import { inferenceHealth } from "../lib/inference.js";
+import { inferenceHealth, inferenceConfigured } from "../lib/inference.js";
 import { loadRegistry } from "../lib/registry.js";
 import { getTierLimits } from "../lib/limits.js";
 
@@ -37,7 +37,9 @@ r.get("/status", async (_req, res) => {
     ok: dbConfigured && dbReachable !== false && nativeAvailable,
     database: { configured: dbConfigured, reachable: dbReachable },
     inference: {
-      reachable: health.status !== "unreachable",
+      configured: inferenceConfigured,
+      status: health.status,
+      reachable: health.status === "ok",
       models_loaded: health.models_loaded || [],
       queue_depth: health.queue_depth ?? 0,
       inflight: health.inflight ?? 0,

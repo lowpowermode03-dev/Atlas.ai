@@ -2,7 +2,7 @@ import React from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../lib/useAuth";
 import { ApiError } from "../lib/api";
-import { useHealth } from "../lib/serviceStatus";
+import { NO_EXTERNAL_FALLBACK, inferenceHeadline, useHealth } from "../lib/serviceStatus";
 import { useApi } from "../lib/useApi";
 import { Badge, Section, Spinner, StatusDot } from "../components/ui";
 import { ATLAS_MODEL_ORDER, MODEL_META } from "../lib/models";
@@ -65,11 +65,8 @@ export default function Home() {
 
       {inf && !inf.native_available ? (
         <div className="mt-6 rounded-md border border-warn/30 bg-warn/10 px-4 py-3 text-xs leading-relaxed text-warn">
-          <span className="font-semibold">Inference status: </span>
-          {inf.reachable
-            ? "The Atlas inference service is reachable, but no Atlas checkpoint is loaded, so generation is disabled. This is reported honestly rather than routed to an outside provider."
-            : "The Atlas inference service is unreachable. Chat and Codex generation will return a 503 until GPU infrastructure is online and a checkpoint is loaded."}
-          <span className="ml-1 text-warn/80">{inf.detail}</span>
+          <p><span className="font-semibold">Inference status: </span>{inferenceHeadline(inf)}</p>
+          <p className="mt-1 text-warn/80">{NO_EXTERNAL_FALLBACK}</p>
         </div>
       ) : null}
 

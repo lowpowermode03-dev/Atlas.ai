@@ -5,12 +5,37 @@ export interface HealthState {
   ok: boolean;
   database: { configured: boolean; reachable: boolean | null };
   inference: {
-    reachable: boolean; models_loaded?: string[]; queue_depth?: number; gpu?: any;
-    native_available: boolean; detail?: string;
+    configured?: boolean; status?: string; reachable: boolean; models_loaded?: string[];
+    queue_depth?: number; gpu?: any; native_available: boolean; detail?: string;
   };
   registry?: { models: number; with_weights: number };
   error?: string;
 }
+
+/**
+ * One sentence for "no inference capacity on this deployment". Three distinct
+ * situations get three distinct sentences, because "the service is down" and
+ * "we never configured a service" are not the same fact and implying the first
+ * when the second is true reads like an outage that never happened.
+ */
+export function inferenceHeadline(inf?: {
+  configured?: boolean; reachable?: boolean; native_available?: boolean;
+} | null): string {
+  if (!inf) return "Inference status is unknown — the gateway has not answered yet.";
+  if (inf.native_available) return "Atlas native inference is online and serving a loaded checkpoint.";
+  if (inf.configured === false) {
+    return "This deployment has no inference host attached, so generation is unavailable. " +
+      "The platform is fully operable for accounts, projects, repositories and integrations; " +
+      "model inference begins the moment a GPU host with a trained checkpoint is connected.";
+  }
+  if (inf.reachable) {
+    return "The Atlas inference service is reachable, but no Atlas checkpoint is loaded, so generation is disabled.";
+  }
+  return "The Atlas inference service is configured but not answering. Chat and Codex generation will fail until it recovers.";
+}
+
+export const NO_EXTERNAL_FALLBACK =
+  "Atlas never substitutes an external AI provider for its own models.";
 
 const Ctx = createContext<{ health: HealthState | null; reload: () => void }>({ health: null, reload: () => {} });
 

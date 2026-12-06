@@ -23,8 +23,20 @@ function ServicePill() {
   const [open, setOpen] = useState(false);
   if (!health) return null;
   const inf = health.inference;
-  const tone: "ok" | "warn" | "err" = inf.native_available ? "ok" : inf.reachable ? "warn" : "err";
-  const label = inf.native_available ? "Inference online" : inf.reachable ? "No weights loaded" : "Inference offline";
+  // "No host attached" is not an outage, so it must not render in the error
+  // colour or be called offline. Nothing was attempted; nothing failed.
+  const tone: "ok" | "warn" | "err" = inf.native_available
+    ? "ok"
+    : inf.configured === false || inf.reachable
+      ? "warn"
+      : "err";
+  const label = inf.native_available
+    ? "Inference online"
+    : inf.configured === false
+      ? "No inference host"
+      : inf.reachable
+        ? "No weights loaded"
+        : "Inference offline";
   return (
     <div className="relative">
       <button onClick={() => setOpen((v) => !v)} className="flex items-center gap-1.5 rounded-md border border-ink-700 px-2 py-1 text-2xs text-ink-300 hover:bg-ink-800">
@@ -38,7 +50,9 @@ function ServicePill() {
             <div className="flex justify-between gap-3"><dt className="text-ink-400">Database</dt>
               <dd>{health.database.configured ? (health.database.reachable === false ? <Badge tone="err">unreachable</Badge> : <Badge tone="ok">configured</Badge>) : <Badge tone="err">not configured</Badge>}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-ink-400">Inference service</dt>
-              <dd>{inf.reachable ? <Badge tone="ok">reachable</Badge> : <Badge tone="err">offline</Badge>}</dd></div>
+              <dd>{inf.configured === false
+                ? <Badge tone="warn">not attached</Badge>
+                : inf.reachable ? <Badge tone="ok">reachable</Badge> : <Badge tone="err">unreachable</Badge>}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-ink-400">Loaded models</dt>
               <dd className="text-right text-ink-200">{inf.models_loaded?.length ? inf.models_loaded.join(", ") : "none"}</dd></div>
             <div className="flex justify-between gap-3"><dt className="text-ink-400">Queue depth</dt>

@@ -8,6 +8,9 @@
 const RAW_BASE = process.env.INFERENCE_URL || (process.env.NODE_ENV === "production" ? "" : "http://localhost:8000");
 const BASE = RAW_BASE.replace(/\/$/, "");
 const CONFIGURED = BASE.length > 0;
+
+/** Whether this gateway even has an inference host to talk to. */
+export const inferenceConfigured = CONFIGURED;
 const TOKEN = process.env.ATLAS_INTERNAL_TOKEN || "";
 
 export interface InferenceHealth {
@@ -17,8 +20,11 @@ export interface InferenceHealth {
   [k: string]: unknown;
 }
 
+// "Not configured" is deliberately not reported as "unreachable": nothing was
+// attempted, so claiming a failed connection would be false. It gets its own
+// status so every surface can say exactly one true thing.
 const NOT_CONFIGURED: InferenceHealth = {
-  status: "unreachable", models_loaded: [], native_inference_available: false,
+  status: "not_configured", models_loaded: [], native_inference_available: false,
   queue_depth: 0, inflight: 0, requests_total: 0, errors_total: 0,
   note: "No inference host is configured for this gateway (INFERENCE_URL is unset). Atlas has no GPU capacity attached, so generation is unavailable. Atlas never substitutes an external provider.",
 };

@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { API_BASE } from "../lib/api";
-import { useHealth } from "../lib/serviceStatus";
+import { inferenceHeadline, useHealth } from "../lib/serviceStatus";
 import { Badge, Section, Spinner, StatusDot } from "../components/ui";
 
 /**
@@ -58,11 +58,17 @@ export default function Status() {
           </Section>
 
           <Section title="Inference">
-            {row("Service reachable", <Badge tone={inf?.reachable ? "ok" : "warn"}>{inf?.reachable ? "yes" : "no"}</Badge>)}
+            {row("Inference host attached", <Badge tone={inf?.configured === false ? "warn" : "ok"}>{inf?.configured === false ? "no" : "yes"}</Badge>,
+              inf?.configured === false
+                ? "INFERENCE_URL is unset on this gateway. Nothing was attempted, so this is a configuration state, not a failure."
+                : "Set at build time as INFERENCE_URL.")}
+            {row("Service reachable", inf?.configured === false
+              ? <Badge tone="neutral">not applicable</Badge>
+              : <Badge tone={inf?.reachable ? "ok" : "err"}>{inf?.reachable ? "yes" : "no"}</Badge>)}
             {row("Native inference available", <Badge tone={inf?.native_available ? "ok" : "warn"}>{inf?.native_available ? "yes" : "no"}</Badge>,
               "True only when Atlas inference is online AND a trained Atlas checkpoint is loaded. Otherwise generation is refused rather than routed to an outside provider.")}
             {row("Models loaded", <span className="font-mono text-xs text-ink-300">{inf?.models_loaded?.length ? inf.models_loaded.join(", ") : "none"}</span>)}
-            {row("Note", <span className="text-xs leading-relaxed text-ink-300">{inf?.detail || "—"}</span>)}
+            {row("What this means", <span className="text-xs leading-relaxed text-ink-300">{inferenceHeadline(inf)}</span>)}
           </Section>
 
           <Section title="Registry">
