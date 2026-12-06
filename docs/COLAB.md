@@ -91,7 +91,7 @@ The arithmetic, per parameter:
 |---|---|---|---|
 | Full FT, fp32 master + AdamW | 16 B | 18.55 GiB | no |
 | Full FT, 8-bit AdamW | 8 B | 9.27 GiB | no (optimizer alone) |
-| **LoRA, frozen fp16 base** | 2 B base + ~4% trainable | **2.32 GiB** | **yes** |
+| **LoRA, frozen fp16 base** | 2 B base + 1.14% trainable | **~2.4 GiB** | **yes** |
 | QLoRA, nf4 base | ~0.5 B | 0.64 GiB | yes, needs `bitsandbytes` |
 
 With LoRA the base weights are frozen and only small low-rank matrices train, so
