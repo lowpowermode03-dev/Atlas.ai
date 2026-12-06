@@ -1,0 +1,2 @@
+{"prompt": "Write a Python function that returns the square of a number.", "expected": "def", "suite": "code"}
+{"prompt": "In TypeScript, how do you declare a string variable?", "expected": "string", "suite": "code"}

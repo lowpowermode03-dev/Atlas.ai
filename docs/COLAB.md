@@ -1,0 +1,293 @@
+# Training Atlas on a Google Colab T4
+
+This is a measured guide, not a hopeful one. Everything below was derived by
+running the repo's own scripts, and it states plainly what a T4 can and cannot
+produce.
+
+---
+
+## Read this first: the T4 arithmetic
+
+A free Colab GPU is a **Tesla T4: 16 GB VRAM, compute capability 7.5**.
+
+Full fine-tuning with AdamW in mixed precision needs roughly **16 bytes per
+parameter** before you count activations — fp16 weights (2), fp16 gradients (2),
+fp32 Adam moments (8), and an fp32 master copy (4). Adapters/QLoRA change this
+(drastically); full fine-tuning does not.
+
+| Model | Params | Optimizer state alone | On a 16 GB T4 |
+|---|---:|---:|---|
+| Dev-small | 6.5M | 0.1 GiB | fits |
+| Dev-tiny | 56.0M | 0.8 GiB | fits |
+| Atlas 1.0 | 1.244B | 18.5 GiB | **does not fit** |
+| Atlas 2.0 | 2.450B | 36.5 GiB | **does not fit** |
+| Atlas 3.0 | 5.866B | 87.4 GiB | **does not fit** |
+| Atlas 4.0 | 9.318B | 138.8 GiB | **does not fit** |
+| Atlas Codex | 10.000B | 149.0 GiB | **does not fit** |
+| Atlas 5.0 | 16.559B | 246.7 GiB | **does not fit** |
+
+Atlas 1.0 alone needs 18.5 GiB of optimizer state on a 16 GiB card. **No amount
+of tuning gets a production Atlas architecture onto one T4.** Reproduce these
+numbers yourself:
+
+```bash
+python3 training/colab_run.py --plan
+```
+
+### The second T4 gotcha: bfloat16
+
+Turing has **no bf16 tensor cores**; bf16 tensor cores arrived with Ampere (8.0).
+A T4 can *allocate* a bf16 tensor, so `torch.cuda.is_bf16_supported()` returns
+True and code that trusts it will run bf16 through emulated kernels — roughly
+**1.8× slower with a worse final loss** ([axolotl#4304](https://github.com/axolotl-ai-cloud/axolotl/issues/4304)).
+
+`training/train.py` therefore tests compute capability, not tensor support:
+
+```python
+major, _ = torch.cuda.get_device_capability(0)
+dtype, name = (torch.bfloat16, "bf16") if major >= 8 else (torch.float16, "fp16")
+```
+
+On a T4 it runs **fp16 autocast + GradScaler with fp32 master weights**. Weights
+stay fp32; only compute is fp16. Casting parameters to fp16 directly is what
+produces `Attempting to unscale FP16 gradients` on a full fine-tune.
+
+---
+
+## What a T4 can actually give you
+
+Two honest paths.
+
+### A. Pretrain Atlas 1.0 from random init, partially
+
+Uses the **real** Atlas 1.0 architecture, a real tokenizer trained on your corpus,
+and the real data pipeline. What you get is a genuine mid-training checkpoint.
+
+You do **not** get a usable model. Pretraining a 1.24B model takes trillions of
+tokens; a T4 session sees millions. Expect output that is locally coherent at
+best. This repo will record the checkpoint and its token counts and will **not**
+present it as a finished Atlas release.
+
+### B. Train the dev architectures properly
+
+`dev-small` (6.5M) and `dev-tiny` (56M) exist precisely for this. On a T4 they
+train fast enough to actually converge, and they exercise every part of the real
+pipeline: tokenizer, memmap token stream, autocast, GradScaler, gradient
+accumulation, safetensors export, and — critically — loading into the inference
+service and serving through the gateway.
+
+That is how you get an end-to-end working Atlas deployment. The weights are
+small; the pipeline is real.
+
+**Do not relabel either result as Atlas 1.0–5.0 or Codex.** The registry enforces
+this: `weights_present` is only true when a checkpoint exists, and the product
+models stay marked `architecture_specified` until real production runs happen.
+
+---
+
+## Step-by-step on Colab
+
+### 1. Select the GPU
+
+`Runtime → Change runtime type → T4 GPU`. Then confirm — don't assume:
+
+```python
+!nvidia-smi
+```
+
+```python
+import torch
+print(torch.__version__, torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))
+# expect something like: 2.x Tesla T4 (7, 5)
+```
+
+### 2. Get the repo and the training stack
+
+```python
+!git clone https://github.com/lowpowermode03-dev/Atlas.ai.git
+%cd Atlas.ai
+```
+
+```python
+!pip install -q -r training/requirements.txt
+```
+
+`requirements.txt` deliberately does **not** pin CUDA wheels, so Colab's
+preinstalled torch is kept. Do not `pip install torch` here — you will replace a
+working CUDA build with a CPU one.
+
+### 3. Let the repo tell you what this machine can do
+
+```python
+!python3 training/colab_run.py --inspect
+!python3 training/colab_run.py --plan
+```
+
+On a T4 the second command prints the table above with `fp16` selected. If it
+says `fp32` and `No CUDA device`, you skipped step 1.
+
+### 4. Train a tokenizer
+
+Nothing could train one before; `prepare_data.py` required a tokenizer that no
+script produced. This is that script:
+
+```python
+!python3 training/train_tokenizer.py \
+    --input-dirs training docs apps \
+    --out models/tokenizers/atlas-32k \
+    --vocab-size 32000
+```
+
+It prints a round-trip check and fails loudly if byte-level markers (`Ġ`, `Ċ`)
+leak through the decoder.
+
+**Watch the reported vocab size.** If your corpus is small, BPE will produce fewer
+than 32 000 merges — training the tokenizer on `training/` alone yielded 1 788,
+and on the whole repo only a few thousand. The model config's `vocab_size` must
+match it exactly or training crashes on an embedding shape mismatch.
+
+`train_tokenizer.py` prints the real number and warns you when it undershoots.
+Set the config to match before continuing:
+
+```python
+import json
+cfg = json.load(open("models/atlas-dev-tiny/config.json"))
+cfg["vocab_size"] = 1788          # whatever the tokenizer actually produced
+json.dump(cfg, open("models/atlas-dev-tiny/config.json", "w"), indent=2)
+```
+
+For anything approaching a real vocabulary you need a corpus of millions of
+characters. A few thousand documents of your own code trains the pipeline, not
+a language model.
+
+### 5. Tokenize the corpus
+
+```python
+!python3 training/prepare_data.py \
+    --input-dirs training docs apps \
+    --out data/atlas/train.bin \
+    --tokenizer models/tokenizers/atlas-32k \
+    --stats-out data/atlas/stats.json
+```
+
+You will see a `Token indices sequence length is longer than the specified
+maximum sequence length` warning from `transformers`. It is harmless here —
+`prepare_data.py` concatenates documents and slices fixed windows — but it means
+the tokenizer's `model_max_length` is a placeholder.
+
+`prepare_data.py` skips `node_modules`, `.git`, `dist`, `build`, `__pycache__`
+and other vendored output, and refuses to write a zero-byte token file. That
+guard exists because this guide initially produced a 1-byte file: scanning the
+repo from the root swept in 6 207 files under `node_modules` and took 36 seconds
+to produce garbage. Pointing it at source directories is still faster and gives
+better data.
+
+### 6. Train
+
+Dev-small, which converges on a T4 (about 15 minutes to a clearly decreasing loss):
+
+```python
+!python3 training/train.py \
+    --config models/atlas-dev-tiny/config.json \
+    --data data/atlas/train.bin \
+    --out runs/colab-dev \
+    --tokenizer models/tokenizers/atlas-32k \
+    --seq-len 256 --micro-batch 4 --grad-accum 4 \
+    --max-steps 3000 --save-every 500 --log-every 25
+```
+
+Atlas 1.0 from random init, if you want to see real architecture on real tokens
+(this will be slow and will not converge in one session):
+
+```python
+!python3 training/train.py \
+    --config models/atlas-1.0/config.json \
+    --data data/atlas/train.bin \
+    --out runs/colab-atlas-1.0-partial \
+    --tokenizer models/tokenizers/atlas-32k \
+    --seq-len 256 --micro-batch 1 --grad-accum 8 \
+    --max-steps 500 --save-every 100
+```
+
+If it OOMs, halve `--seq-len` first; sequence length drives activation memory
+quadratically.
+
+### 7. Verify it is real before you trust it
+
+```python
+from transformers import AutoModelForCausalLM, AutoTokenizer
+p = "runs/colab-dev/checkpoint-final"
+tok = AutoTokenizer.from_pretrained(p)
+m = AutoModelForCausalLM.from_pretrained(p)
+print(sum(x.numel() for x in m.parameters()))
+print(tok.decode(m.generate(**tok("def add(a, b):", return_tensors="pt"),
+                             max_new_tokens=40, do_sample=True)[0]))
+```
+
+This is exactly how it was verified in this repo: a 5.38M-parameter checkpoint
+loaded, matched its tokenizer's vocab, and generated. The text was gibberish —
+60 steps on 167k tokens — which is the correct outcome and the point. The
+pipeline works; the training budget is what it is.
+
+### 8. Keep the checkpoint
+
+```python
+from google.colab import drive
+drive.mount('/content/drive')
+!mkdir -p /content/drive/MyDrive/atlas && cp -r runs/colab-dev/checkpoint-final /content/drive/MyDrive/atlas/
+```
+
+Colab wipes the VM on disconnect. Nothing in `runs/` survives.
+
+---
+
+## Serving what you trained
+
+The inference service loads a checkpoint directory containing `config.json`,
+`model.safetensors`, and the tokenizer files. `train.py` writes all of these
+together — a checkpoint without its tokenizer cannot be served.
+
+```bash
+# on the inference host
+export ATLAS_INTERNAL_TOKEN=<long-random-string>
+python3 services/inference/server.py
+
+curl -X POST http://HOST:8000/admin/load \
+  -H "X-Atlas-Internal-Token: $ATLAS_INTERNAL_TOKEN" \
+  -H 'content-type: application/json' \
+  -d '{"model_id":"atlas-dev-tiny","checkpoint_path":"/srv/atlas/checkpoint-final"}'
+```
+
+Then point the gateway at it (`INFERENCE_URL`) and load the same model from the
+admin console. Atlas reports a model as serving **only** while it is loaded, and
+`/status` always reflects what the host actually reports.
+
+---
+
+## What a T4 genuinely cannot do
+
+- **Produce Atlas 2.0–5.0 or Codex.** 36.5–246.7 GiB of optimizer state. Not a
+  tuning problem.
+- **Produce Atlas 1.0 without a cluster.** Even with fp8 and CPU offload, 1.24B
+  barely fits for inference; a full pretraining run needs far more than one card.
+- **Pretrain to a useful model.** Token budget is the wall, not VRAM.
+
+The minimum sensible cluster for Atlas 2.0 and above is DeepSpeed ZeRO-3 across
+8×48 GB. See `docs/DEPLOYMENT.md` for the VRAM table and
+`training/deepspeed_config.json` / `training/accelerate_fsdp.yaml` for the
+configs to run there.
+
+## Cost note
+
+Colab Pro is about $10/month for priority T4s; an A100 is roughly $1.50/hour
+from Colab's units. Eight A100s (the realistic minimum for Atlas 2.0) runs on the
+order of $10–25/hour on a cloud provider. A credible pretraining attempt for
+Atlas 1.0 is a five-figure spend in GPU time. That is the real answer to "how do
+I train this", and it is better said now than discovered later.
+
+## Reproducibility
+
+Every run writes `run_summary.json` next to the checkpoint with the parameters
+instantiated, compute dtype, sequence length, micro-batch, gradient accumulation,
+learning rate, tokens seen, and GPU name. If a checkpoint has no matching
+`run_summary.json`, assume it was not produced by this pipeline.

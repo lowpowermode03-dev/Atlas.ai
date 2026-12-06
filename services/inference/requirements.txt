@@ -1,0 +1,6 @@
+# Inference host dependencies (GPU serving machines only; stdlib server runs without them)
+torch>=2.3
+transformers>=4.44
+safetensors>=0.4
+# Preferred production runtime (large CUDA wheel — install on serving hosts):
+# vllm>=0.6

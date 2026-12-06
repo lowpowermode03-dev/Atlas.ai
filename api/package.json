@@ -1,0 +1,5 @@
+{
+  "name": "@atlas/serverless-entry",
+  "private": true,
+  "type": "module"
+}

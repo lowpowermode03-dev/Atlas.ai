@@ -1,0 +1,2 @@
+{"prompt": "Translate 'thank you' to Spanish.", "expected": "gracias", "suite": "multilingual"}
+{"prompt": "Translate 'hello' to French.", "expected": "bonjour", "suite": "multilingual"}

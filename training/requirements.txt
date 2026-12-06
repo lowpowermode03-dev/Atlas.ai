@@ -1,0 +1,12 @@
+# Training / inference dependencies (install on GPU training/serving machines only).
+# These are heavy (CUDA) wheels and are intentionally NOT installed in the web sandbox.
+torch>=2.3
+transformers>=4.44
+accelerate>=0.34
+datasets>=2.21
+safetensors>=0.4
+numpy>=1.26
+# Optional distributed training:
+# deepspeed>=0.15   (ZeRO-3; see deepspeed_config.json)
+# Optional serving:
+# vllm>=0.6         (preferred production runtime; see services/inference/README.md)
