@@ -15,6 +15,7 @@ const Deployments = lazy(() => import("./pages/Deployments"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Admin = lazy(() => import("./pages/Admin"));
 const Auth = lazy(() => import("./pages/Auth"));
+const Status = lazy(() => import("./pages/Status"));
 
 function Loading() {
   return <div className="flex h-full items-center justify-center gap-2 text-sm text-ink-400"><Spinner /> Loading…</div>;
@@ -40,6 +41,7 @@ export default function App() {
         <Route path="chat" element={<Suspense fallback={<Loading />}><Chat /></Suspense>} />
         <Route path="chat/:conversationId" element={<Suspense fallback={<Loading />}><Chat /></Suspense>} />
         <Route path="models" element={<Suspense fallback={<Loading />}><Models /></Suspense>} />
+        <Route path="status" element={<Suspense fallback={<Loading />}><Status /></Suspense>} />
         <Route path="codex" element={<Protected><Suspense fallback={<Loading />}><Codex /></Suspense></Protected>} />
         <Route path="projects" element={<Protected><Suspense fallback={<Loading />}><Projects /></Suspense></Protected>} />
         <Route path="projects/:projectId" element={<Protected><Suspense fallback={<Loading />}><Projects /></Suspense></Protected>} />

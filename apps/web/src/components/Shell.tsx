@@ -15,6 +15,7 @@ const NAV = [
   { to: "/integrations", label: "Integrations" },
   { to: "/deployments", label: "Deployments" },
   { to: "/settings", label: "Settings" },
+  { to: "/status", label: "Status" },
 ];
 
 function ServicePill() {

@@ -1,7 +1,13 @@
 // Client for the internal Atlas inference service.
 // The gateway is the ONLY public path to inference. No external provider fallback exists here.
 
-const BASE = (process.env.INFERENCE_URL || "http://localhost:8000").replace(/\/$/, "");
+// The inference service is a separate host/container. There is deliberately no
+// silent localhost default in production: if INFERENCE_URL is unset on a
+// deployed gateway, the honest answer is "not configured", not a connection
+// attempt against a loopback address that could never exist in that environment.
+const RAW_BASE = process.env.INFERENCE_URL || (process.env.NODE_ENV === "production" ? "" : "http://localhost:8000");
+const BASE = RAW_BASE.replace(/\/$/, "");
+const CONFIGURED = BASE.length > 0;
 const TOKEN = process.env.ATLAS_INTERNAL_TOKEN || "";
 
 export interface InferenceHealth {
@@ -11,14 +17,23 @@ export interface InferenceHealth {
   [k: string]: unknown;
 }
 
+const NOT_CONFIGURED: InferenceHealth = {
+  status: "unreachable", models_loaded: [], native_inference_available: false,
+  queue_depth: 0, inflight: 0, requests_total: 0, errors_total: 0,
+  note: "No inference host is configured for this gateway (INFERENCE_URL is unset). Atlas has no GPU capacity attached, so generation is unavailable. Atlas never substitutes an external provider.",
+};
+
 export async function inferenceHealth(): Promise<InferenceHealth> {
+  if (!CONFIGURED) return NOT_CONFIGURED;
   try {
     const r = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(5000) });
     return (await r.json()) as InferenceHealth;
   } catch (e) {
     return { status: "unreachable", models_loaded: [], native_inference_available: false,
              queue_depth: 0, inflight: 0, requests_total: 0, errors_total: 0,
-             note: `Atlas inference service unreachable at ${BASE} (${e instanceof Error ? e.message : String(e)}). Start services/inference/server.py on GPU infrastructure. Atlas never substitutes an external provider.` };
+             note: CONFIGURED
+               ? `Atlas inference service unreachable at ${BASE} (${e instanceof Error ? e.message : String(e)}). Start services/inference/server.py on GPU infrastructure. Atlas never substitutes an external provider.`
+               : "No inference host is configured for this gateway (INFERENCE_URL is unset). Atlas has no GPU capacity attached, so generation is unavailable. Atlas never substitutes an external provider." };
   }
 }
 
