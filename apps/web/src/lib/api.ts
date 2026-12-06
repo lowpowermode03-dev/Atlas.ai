@@ -13,8 +13,16 @@ export class ApiError extends Error {
 // expected (see docs/DEPLOYMENT.md). Empty = same origin.
 export const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
 
-/** True when this build has no reachable API configured. */
-export const apiConfigured = Boolean(API_BASE) || import.meta.env.PROD === false || Boolean(import.meta.env.VITE_API_SAME_ORIGIN);
+/**
+ * True when requests have a real destination to go to. Same-origin is the normal
+ * case: Vercel serves the SPA and the API function from one origin. A separate
+ * gateway is used only when VITE_API_URL names one.
+ *
+ * This is deliberately not an error state. Whether the gateway is actually
+ * reachable is answered by the gateway itself (GET /api/status) and surfaced by
+ * serviceStatus — never assumed from build-time configuration.
+ */
+export const apiConfigured = true;
 
 const TOKEN_KEY = "atlas.token";
 export const tokenStore = {

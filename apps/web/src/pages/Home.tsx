@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../lib/useAuth";
-import { apiConfigured } from "../lib/api";
+import { ApiError } from "../lib/api";
 import { useHealth } from "../lib/serviceStatus";
 import { useApi } from "../lib/useApi";
 import { Badge, Section, Spinner, StatusDot } from "../components/ui";
@@ -17,7 +17,10 @@ interface ModelRow {
 export default function Home() {
   const { user } = useAuth();
   const { health } = useHealth();
-  const { data, loading } = useApi<{ models: ModelRow[] }>("/models");
+  const { data, loading, apiError } = useApi<{ models: ModelRow[] }>("/models");
+  // The gateway is the only source of truth about itself. If it cannot be
+  // reached, say that plainly instead of leaving a half-empty page.
+  const offline = apiError instanceof ApiError ? apiError : null;
   const models = (data?.models || []).filter((m) => m.id !== "atlas-dev-tiny");
   const inf = health?.inference;
   const serving = inf?.native_available ?? false;
@@ -45,17 +48,17 @@ export default function Home() {
         </div>
       </div>
 
-      {!apiConfigured ? (
-        <div className="mt-6 rounded-md border border-ink-600 bg-ink-900 px-4 py-3 text-xs leading-relaxed text-ink-300">
-          <p className="font-semibold text-ink-100">This is the static frontend build.</p>
+      {offline ? (
+        <div className="mt-6 rounded-md border border-danger/30 bg-danger/10 px-4 py-3 text-xs leading-relaxed text-ink-200">
+          <p className="font-semibold text-ink-100">The Atlas API gateway did not answer.</p>
           <p className="mt-1">
-            The Atlas API gateway is a separate service (Vercel hosts the SPA only, as required by the architecture).
-            Accounts, chat, Codex, projects, integrations and admin statistics all run through that gateway. Build this
-            frontend with <span className="font-mono text-ink-200">VITE_API_URL</span> pointing at your deployed gateway to
-            activate every feature — see <span className="font-mono text-ink-200">docs/DEPLOYMENT.md</span>.
-          </p>
-          <p className="mt-1 text-ink-500">
-            Nothing here is simulated: with no gateway connected the UI reports exactly that instead of pretending to work.
+            Accounts, chat, Codex, projects, integrations and admin statistics all read from the gateway, so they are
+            unavailable until it responds.{" "}
+            {offline.code === "backend_not_configured"
+              ? <>Nothing is simulated in its place — build the frontend with{" "}
+                <span className="font-mono">VITE_API_URL</span> set to a deployed gateway if you host the two separately
+                (see <span className="font-mono">docs/DEPLOYMENT.md</span>).</>
+              : <span className="font-mono text-ink-300">{offline.status ? `HTTP ${offline.status} · ` : ""}{offline.detail || offline.message}</span>}
           </p>
         </div>
       ) : null}

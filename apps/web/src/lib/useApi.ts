@@ -5,17 +5,18 @@ import { get } from "./api";
 export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<unknown>(null);
   const [loading, setLoading] = useState(Boolean(path));
   const alive = useRef(true);
 
   const load = useCallback(async () => {
     if (!path) { setLoading(false); return; }
-    setLoading(true); setError(null);
+    setLoading(true); setError(null); setApiError(null);
     try {
       const d = await get<T>(path);
       if (alive.current) setData(d);
     } catch (e: any) {
-      if (alive.current) setError(e.detail || e.message || "Request failed");
+      if (alive.current) { setError(e.detail || e.message || "Request failed"); setApiError(e); }
     } finally {
       if (alive.current) setLoading(false);
     }
@@ -28,5 +29,5 @@ export function useApi<T = any>(path: string | null, deps: unknown[] = []) {
     return () => { alive.current = false; };
   }, [load]);
 
-  return { data, error, loading, reload: load, setData };
+  return { data, error, apiError, loading, reload: load, setData };
 }
