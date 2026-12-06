@@ -6,7 +6,14 @@ Operators must supply corpora they have the rights to use (permissive open-sourc
 code, licensed text, synthetic data). This script does not download third-party
 datasets by itself and does not fabricate training data.
 """
-import argparse, hashlib, json, pathlib
+import argparse, hashlib, json, pathlib, sys
+
+# Never corpus these: vendored dependencies, build output and binary blobs are
+# both enormous and worthless for training, and scanning them silently produces
+# a token file that is mostly minified JavaScript.
+SKIP_DIRS = {"node_modules", ".git", "dist", "build", "out", ".next", ".venv",
+             "venv", "__pycache__", "coverage", ".vercel", "runs", "data", ".turbo"}
+MAX_FILE_BYTES = 2 * 1024 * 1024  # a single huge lockfile should not dominate
 
 def main():
     ap = argparse.ArgumentParser()
@@ -18,12 +25,20 @@ def main():
     seen, docs, skipped = set(), [], 0
     for d in args.input_dirs:
         for p in pathlib.Path(d).rglob("*"):
-            if p.is_file() and p.suffix.lower() in {".py",".ts",".tsx",".js",".jsx",".md",".txt",".json",".go",".rs",".java",".c",".cpp",".rb",".php",".swift",".kt",".sql",".sh",".yaml",".yml"}:
-                h = hashlib.sha256(p.read_bytes()).hexdigest()
-                if h in seen: skipped += 1; continue
-                seen.add(h)
-                try: docs.append(p.read_text(errors="ignore"))
-                except OSError: skipped += 1
+            if not p.is_file(): continue
+            if any(part in SKIP_DIRS for part in p.parts): continue
+            if p.suffix.lower() not in {".py",".ts",".tsx",".js",".jsx",".md",".txt",".json",".go",".rs",".java",".c",".cpp",".rb",".php",".swift",".kt",".sql",".sh",".yaml",".yml"}:
+                continue
+            try:
+                if p.stat().st_size > MAX_FILE_BYTES: skipped += 1; continue
+                raw = p.read_bytes()
+            except OSError:
+                skipped += 1; continue
+            h = hashlib.sha256(raw).hexdigest()
+            if h in seen: skipped += 1; continue
+            seen.add(h)
+            try: docs.append(p.read_text(errors="ignore"))
+            except OSError: skipped += 1
     stats = {"documents": len(docs), "duplicates_skipped": skipped,
              "chars": sum(len(x) for x in docs)}
     print(json.dumps(stats))
@@ -37,13 +52,17 @@ def main():
     except ImportError:
         raise SystemExit("transformers/numpy required for tokenization")
     tok = AutoTokenizer.from_pretrained(args.tokenizer)
-    out = np.memmap(args.out, dtype=np.uint16, mode="w+", shape=(0,))
     chunks = []
     for doc in docs:
-        chunks.extend(tok(doc)["input_ids"])
+        # Batch, not per-word: gives transformers the fast tokenizer path.
+        chunks.extend(tok(doc, add_special_tokens=False)["input_ids"])
+    if not chunks:
+        print("ERROR: no tokens produced (empty corpus, or nothing matched the file filters). "
+              "Refusing to write a token file that would fail on memmap open.", file=sys.stderr)
+        sys.exit(3)
     arr = np.array(chunks, dtype=np.uint16)
     arr.tofile(args.out)
-    print(f"wrote {len(arr):,} tokens -> {args.out}")
+    print(f"wrote {len(arr):,} tokens -> {args.out} ({arr.nbytes:,} bytes)")
 
 if __name__ == "__main__":
     main()

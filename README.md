@@ -149,6 +149,10 @@ See `docs/DEPLOYMENT.md` and `docs/TRAINING.md` for the full runbook.
   usage metering → limits → admin aggregation → model disable gate → account deletion.
 - Training: `--smoke-test` instantiates 55,976,448 parameters (matching the
   registry), runs real optimisation steps, writes safetensors + tokenizer.
+- Training, non-smoke: a 5,377,280-parameter model trained on 282,076 real tokens
+  with a real 1,788-entry BPE tokenizer, then loaded back and sampled. Adding
+  bf16/fp16 selection by GPU compute capability and the missing tokenizer script
+  made real runs possible; `docs/COLAB.md` covers running it on a T4.
 - Inference: loads that checkpoint, serves JSON and SSE completions, reports
   `503 native_inference_unavailable` when no checkpoint is loaded.
 - Integrations: credential validation rejects bad tokens with the provider's real

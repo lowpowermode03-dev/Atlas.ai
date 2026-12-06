@@ -33,7 +33,8 @@ writes `uint16` tokens. You must supply corpora you have the rights to use
 (permissive open-source code, licensed text, or synthetic data). It does not
 download datasets and does not fabricate data.
 
-Train a tokenizer first if you do not have one (a 32k byte-level BPE is a
+Train a tokenizer first (`training/train_tokenizer.py`). Nothing produced one
+before, which made these instructions unusable. A 32k byte-level BPE is the
 reasonable starting vocabulary across the 37 languages Codex targets).
 
 ## 2. Train

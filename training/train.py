@@ -29,6 +29,29 @@ def require_torch():
               "No training has been performed.", file=sys.stderr)
         sys.exit(2)
 
+def resolve_dtype(torch, device, requested):
+    """Choose a compute dtype from what the GPU can actually accelerate.
+
+    bfloat16 tensor cores arrived with Ampere (compute capability 8.0). A Tesla
+    T4 is 7.5: it can *allocate* bf16 tensors, so `torch.cuda.is_bf16_supported()`
+    returns True and bf16 runs through emulated kernels roughly 1.8x slower with
+    a worse final loss. Compute capability is the honest test.
+
+    fp16 has no tensor cores either on modern hardware but is fully accelerated
+    on Turing, so pre-Ampere CUDA uses fp16 with fp32 master weights (via
+    autocast + GradScaler) which is what actually produces a usable run there.
+    """
+    if requested != "auto":
+        return {"fp32": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}[requested], requested
+    if device != "cuda":
+        return torch.float32, "fp32"
+    major, _minor = torch.cuda.get_device_capability(0)
+    if major >= 8:
+        return torch.bfloat16, "bf16"
+    # Pre-Ampere (T4 7.5, V100 7.0): fp16 autocast + GradScaler.
+    return torch.float16, "fp16"
+
+
 def build_model(torch, cfg):
     from transformers import AutoModelForCausalLM, LlamaConfig
     hf_cfg = LlamaConfig(
@@ -52,6 +75,14 @@ def main():
     ap.add_argument("--tokenizer", default=None, help="trained tokenizer dir to save with the checkpoint")
     ap.add_argument("--batch-tokens", type=int, default=524288)
     ap.add_argument("--bt-tokens", type=int, default=32 * 1024, help="smoke-test byte pool size")
+    ap.add_argument("--dtype", default="auto", choices=["auto", "fp32", "fp16", "bf16"],
+                    help="Compute dtype. 'auto' picks by hardware capability (see resolve_dtype).")
+    ap.add_argument("--grad-accum", type=int, default=1, help="micro-batches per optimizer step")
+    ap.add_argument("--seq-len", type=int, default=0, help="override sequence length")
+    ap.add_argument("--micro-batch", type=int, default=0, help="override micro-batch size")
+    ap.add_argument("--lr", type=float, default=0.0, help="override learning rate")
+    ap.add_argument("--log-every", type=int, default=5)
+    ap.add_argument("--save-every", type=int, default=0, help="write an intermediate checkpoint every N steps (0 = only final)")
     args = ap.parse_args()
 
     cfg = json.loads(pathlib.Path(args.config).read_text())
@@ -59,25 +90,40 @@ def main():
     out = pathlib.Path(args.out); out.mkdir(parents=True, exist_ok=True)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    dtype = torch.bfloat16 if (device == "cuda" and not args.smoke_test) else torch.float32
-    print(f"[train] device={device} dtype={dtype} config={args.config}")
+    if args.smoke_test:
+        compute_dtype, dtype_name = torch.float32, "fp32"
+    else:
+        compute_dtype, dtype_name = resolve_dtype(torch, device, args.dtype)
+    if device == "cuda":
+        major, minor = torch.cuda.get_device_capability(0)
+        print(f"[train] gpu={torch.cuda.get_device_name(0)} compute_capability={major}.{minor} "
+              f"vram={torch.cuda.get_device_properties(0).total_memory/2**30:.1f}GiB")
+    print(f"[train] device={device} compute_dtype={dtype_name} config={args.config}")
     if args.smoke_test and cfg.get("_dev_only") is not True and "dev-tiny" not in args.config:
         print("WARNING: --smoke-test against a non-dev config. Output must not be presented as the production model.")
 
-    model = build_model(torch, cfg).to(device=device, dtype=dtype)
+    # Weights stay fp32 (master weights); autocast controls compute precision.
+    # Casting parameters to fp16 directly is what produces "Attempting to unscale
+    # FP16 gradients" on a full fine-tune.
+    model = build_model(torch, cfg).to(device=device)
     n_params = sum(p.numel() for p in model.parameters())
     print(f"[train] parameters={n_params:,} (computed from instantiated model)")
     model.gradient_checkpointing_enable()
     model.config.use_cache = False
 
-    opt = torch.optim.AdamW(model.parameters(), lr=1e-3 if args.smoke_test else 1.2e-4, betas=(0.9, 0.95), weight_decay=0.1)
-    seq = min(cfg.get("max_position_embeddings", 8192), 512 if args.smoke_test else 4096)
+    lr = args.lr or (1e-3 if args.smoke_test else 1.2e-4)
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.95), weight_decay=0.1)
+    # fp16 gradients underflow; GradScaler is required for a stable fp16 run.
+    scaler = torch.amp.GradScaler("cuda", enabled=(dtype_name == "fp16"))
+    seq = args.seq_len or min(cfg.get("max_position_embeddings", 8192), 512 if args.smoke_test else 4096)
     if args.smoke_test:
         # CPU smoke runs must fit small hosts: batch=1, short sequence, and a
         # small token pool (a 32k-byte pool x 512-token windows is plenty to
         # prove the loop while keeping host RAM bounded).
         seq = min(seq, 128)
         batch = 1
+    elif args.micro_batch:
+        batch = args.micro_batch
     else:
         batch = max(1, args.batch_tokens // seq)
 
@@ -96,24 +142,39 @@ def main():
     else:
         print("ERROR: --data is required for non-smoke runs (prepare a tokenized corpus with training/prepare_data.py)", file=sys.stderr); sys.exit(2)
 
-    step, t0, loss_acc = 0, time.time(), 0.0
+    step, t0, loss_acc, micro = 0, time.time(), 0.0, 0
     max_steps = args.max_steps or (20 if args.smoke_test else 100000)
+    accum = max(1, args.grad_accum)
+    amp_device = "cuda" if device == "cuda" else "cpu"
     model.train()
     while step < max_steps:
         ix = torch.randint(0, len(tokens) - seq - 1, (batch,))
         x = torch.stack([tokens[i:i+seq] for i in ix]).to(device)
         y = torch.stack([tokens[i+1:i+1+seq] for i in ix]).to(device)
-        with torch.autocast(device_type="cuda" if device=="cuda" else "cpu", dtype=dtype, enabled=device=="cuda"):
+        with torch.autocast(device_type=amp_device, dtype=compute_dtype, enabled=(device == "cuda")):
             outp = model(input_ids=x, labels=y)
-        outp.loss.backward()
+            loss = outp.loss / accum
+        # fp16 gradients underflow; GradScaler is a no-op for fp32/bf16.
+        scaler.scale(loss).backward()
+        micro += 1
+        loss_acc += outp.loss.detach().float().item()
+        if micro < accum:
+            continue
+        scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        opt.step(); opt.zero_grad(set_to_none=True)
-        loss_acc += float(outp.loss); step += 1
-        if step % 5 == 0 or step == 1:
-            print(f"[train] step={step} loss={loss_acc/max(1,min(step,5)):.4f} elapsed={time.time()-t0:.1f}s")
+        scaler.step(opt)
+        scaler.update()
+        opt.zero_grad(set_to_none=True)
+        micro = 0
+        step += 1
+        if step % args.log_every == 0 or step == 1:
+            print(f"[train] step={step} loss={loss_acc/max(1,accum*args.log_every):.4f} "
+                  f"dtype={dtype_name} elapsed={time.time()-t0:.1f}s", flush=True)
             loss_acc = 0.0
-        if args.resume and step == 1:
-            pass  # resume handled below at load time in real runs; kept explicit for operators
+        if args.save_every and step % args.save_every == 0:
+            mid = out / f"checkpoint-{step}"
+            model.save_pretrained(mid, safe_serialization=True)
+            print(f"[train] intermediate checkpoint -> {mid}", flush=True)
 
     ckpt = out / "checkpoint-final"
     # Persist a real tokenizer alongside the weights: a checkpoint without its
@@ -153,7 +214,12 @@ def main():
     (out / "run_summary.json").write_text(json.dumps({
         "config": args.config, "smoke_test": args.smoke_test, "steps": step,
         "parameters_instantiated": n_params, "device": device,
-        "note": "SMOKE TEST artifact only — not a production model." if args.smoke_test else "Training run record; weights require evaluation before serving.",
+        "compute_dtype": dtype_name, "seq_len": seq, "micro_batch": batch,
+        "grad_accum": accum, "learning_rate": lr, "tokens_seen": step * accum * batch * seq,
+        "gpu": torch.cuda.get_device_name(0) if device == "cuda" else None,
+        "note": "SMOKE TEST artifact only — not a production model." if args.smoke_test
+                else "Training run record. These are fine-tuning-style weights on the corpus supplied; "
+                     "they are not evidence of a completed pretraining run and must be evaluated before serving.",
     }, indent=2))
     print("[train] done.")
 

@@ -59,3 +59,5 @@ jobs:
           python -m py_compile training/train.py
           python -m py_compile training/evaluate.py
           python -m py_compile training/prepare_data.py
+          python -m py_compile training/train_tokenizer.py
+          python -m py_compile training/colab_run.py
