@@ -6,6 +6,9 @@ accelerate>=0.34
 datasets>=2.21
 safetensors>=0.4
 numpy>=1.26
+peft>=0.11          # LoRA adapters; required for train.py --lora
+# Optional parameter-efficient training (4-bit base, fits 1.24B in ~0.64 GiB):
+# bitsandbytes>=0.43   (QLoRA nf4; CUDA only)
 # Optional distributed training:
 # deepspeed>=0.15   (ZeRO-3; see deepspeed_config.json)
 # Optional serving:

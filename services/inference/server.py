@@ -72,6 +72,15 @@ def try_load(model_id, path, quantization=None):
         return False, ("transformers/torch not installed on this host. Install "
                        "training/requirements.txt on GPU serving infrastructure, then load a real checkpoint.")
     try:
+        # A LoRA run writes adapters only (adapter_model.safetensors + ATLAS_LORA.txt).
+        # Those are not a model: they need the frozen base weights to mean anything.
+        # Say so plainly instead of failing deep inside transformers.
+        import pathlib as _pl
+        _d = _pl.Path(path)
+        if (_d / "adapter_model.safetensors").exists() or (_d / "ATLAS_LORA.txt").exists():
+            return False, (
+                "'" + str(path) + "' holds LoRA adapters, not a model. Serve the base "
+                "checkpoint and attach the adapters with PeftModel.from_pretrained(base, path).")
         tok = AutoTokenizer.from_pretrained(path)
         kw = {}
         if quantization in ("fp8", "int8"):

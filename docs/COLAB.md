@@ -79,6 +79,67 @@ service and serving through the gateway.
 That is how you get an end-to-end working Atlas deployment. The weights are
 small; the pipeline is real.
 
+### C. Fine-tune the real Atlas 1.0 with LoRA (this one fits on a T4)
+
+This is the answer to "can I train the 1B on a T4?" — **you cannot fully
+fine-tune it, but you can LoRA fine-tune it**, and LoRA is the only way to get
+gradients into the actual 1.24B weights on a 16 GB card.
+
+The arithmetic, per parameter:
+
+| Strategy | Memory per param | 1.24B total | Fits a 16 GB T4? |
+|---|---|---|---|
+| Full FT, fp32 master + AdamW | 16 B | 18.55 GiB | no |
+| Full FT, 8-bit AdamW | 8 B | 9.27 GiB | no (optimizer alone) |
+| **LoRA, frozen fp16 base** | 2 B base + ~4% trainable | **2.32 GiB** | **yes** |
+| QLoRA, nf4 base | ~0.5 B | 0.64 GiB | yes, needs `bitsandbytes` |
+
+With LoRA the base weights are frozen and only small low-rank matrices train, so
+the optimizer state is proportional to the adapters, not to the 1.24B params.
+
+```bash
+pip install peft            # already in the training stack
+# QLoRA only (4-bit base) additionally needs: pip install bitsandbytes
+
+# 1) point at a real base checkpoint (your earlier run's model.safetensors)
+# 2) attach adapters and train — this is the 1B-on-T4 command
+python training/train.py \
+    --config models/atlas-1.0/config.json \
+    --init-from /content/atlas-base/checkpoint-final \
+    --data /content/data/atlas.bin --tokenizer /content/tokenizer/atlas-bpe.json \
+    --out /content/atlas-lora \
+    --lora --lora-r 16 --lora-alpha 32 \
+    --grad-checkpointing on \
+    --seq-len 512 --micro-batch 1 --grad-accum 16 \
+    --max-steps 2000 --lr 2e-4 --save-every 250
+```
+
+What the trainer prints, and what it means:
+
+```
+[train] init_from=/content/atlas-base/checkpoint-final (missing=0, unexpected=0)
+[train] LoRA r=16 alpha=32: trainable=14,204,928 (1.14% of 1,244,760,064) -> ~0.11 GiB of optimizer state
+[train] gradient checkpointing: on
+[train] optimizer will update 14,204,928 parameters
+```
+
+`missing=0, unexpected=0` is the check that the base weights really loaded — if
+the base architecture key names ever drift, this line catches it instead of you
+silently training on random weights. `--grad-checkpointing on` is not optional at
+this size; without it the activations, not the weights, are what blow the card.
+
+**The checkpoint is adapters only.** `train.py` writes
+`adapter_model.safetensors` (~28 MB at r=16 on 1.0, not a 2.3 GiB base copy)
+plus `ATLAS_LORA.txt` stating exactly that. To serve it, load the base model and then
+`PeftModel.from_pretrained(base, adapter_dir)` — the base weights are still
+required. A LoRA checkpoint on its own is not a model and the repo will not
+let it be registered as one.
+
+LoRA changes what the model can learn: it is parameter-efficient *fine-tuning*,
+so it adapts a base toward your data. It does not replace pretraining, and a
+1B fine-tuned for 2,000 steps on a small corpus is still a lightly-adapted
+1B — not an Atlas 1.0 release.
+
 **Do not relabel either result as Atlas 1.0–5.0 or Codex.** The registry enforces
 this: `weights_present` is only true when a checkpoint exists, and the product
 models stay marked `architecture_specified` until real production runs happen.
@@ -285,8 +346,13 @@ admin console. Atlas reports a model as serving **only** while it is loaded, and
 
 - **Produce Atlas 2.0–5.0 or Codex.** 36.5–246.7 GiB of optimizer state. Not a
   tuning problem.
-- **Produce Atlas 1.0 without a cluster.** Even with fp8 and CPU offload, 1.24B
-  barely fits for inference; a full pretraining run needs far more than one card.
+- **Fully fine-tune Atlas 1.0.** 18.55 GiB of fp32 master weights and AdamW
+  state. A T4 has 16 GB total and needs the weights too. LoRA gets you gradients
+  into the real 1.24B weights (path C above); full-parameter fine-tuning needs a
+  40 GB A100 at minimum, and pretraining needs a cluster.
+- **Pretrain Atlas 1.0 to a useful model on one card.** The architecture runs on
+  a T4 — you can start from random init and it will train. The wall is tokens,
+  not VRAM: 1.24B wants trillions, a Colab session sees millions.
 - **Pretrain to a useful model.** Token budget is the wall, not VRAM.
 
 The minimum sensible cluster for Atlas 2.0 and above is DeepSpeed ZeRO-3 across

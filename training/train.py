@@ -122,6 +122,15 @@ def get_batch(torch, tokens, seq, batch, device, generator=None):
     return x, y
 
 
+def _looks_binary(path):
+    """True if `path` is a uint16 token file from prepare_data.py rather than text."""
+    try:
+        with open(path, "rb") as f:
+            return b"\x00" in f.read(4096)
+    except OSError:
+        return False
+
+
 def parse_args():
     ap = argparse.ArgumentParser(description="Atlas trainer")
     ap.add_argument("--config", required=True, help="models/<id>/config.json")
@@ -143,6 +152,19 @@ def parse_args():
     ap.add_argument("--keep-last", type=int, default=3, help="how many intermediate checkpoints to retain")
     ap.add_argument("--bt-tokens", type=int, default=32 * 1024, help="smoke-test byte pool size")
     ap.add_argument("--batch-tokens", type=int, default=524288, help="tokens per optimizer step when auto-sizing batch")
+    # --- parameter-efficient training: what makes 1B+ fit on modest hardware ---
+    ap.add_argument("--lora", action="store_true",
+                    help="train low-rank adapters with the base weights frozen. "
+                         "Fits ~2.3 GiB of weights plus tiny adapter state, so Atlas 1.0 "
+                         "becomes trainable on a 16 GB card.")
+    ap.add_argument("--lora-r", type=int, default=16)
+    ap.add_argument("--lora-alpha", type=int, default=32)
+    ap.add_argument("--lora-dropout", type=float, default=0.05)
+    ap.add_argument("--lora-targets", default="q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj")
+    ap.add_argument("--init-from", default=None,
+                    help="load base weights from a pretrained checkpoint dir before training")
+    ap.add_argument("--grad-checkpointing", default="auto", choices=["auto", "on", "off"],
+                    help="activation checkpointing trades compute for memory; auto enables it above 500M params")
     args = ap.parse_args()
     if args.grad_accum < 1:
         ap.error("--grad-accum must be >= 1")
@@ -208,18 +230,75 @@ def main():
     # Weights start in fp32 (master weights); accelerate casts for compute.
     model = build_model(torch, cfg)
     n_params = sum(p.numel() for p in model.parameters())
-    model.gradient_checkpointing_enable()
-    model.config.use_cache = False
-    if hasattr(model, "enable_input_require_grads"):
-        # Gradient checkpointing + frozen embeddings otherwise yields no grads.
-        model.enable_input_require_grads()
+
+    if args.init_from:
+        # Continuing from a checkpoint is the only way a large model produces
+        # usable text; random init on a small token budget cannot.
+        try:
+            from safetensors.torch import load_file
+            sf = pathlib.Path(args.init_from) / "model.safetensors"
+            if sf.exists():
+                sd = load_file(str(sf))
+                missing, unexpected = model.load_state_dict(sd, strict=False)
+                if is_main:
+                    print(f"[train] init_from={args.init_from} "
+                          f"(missing={len(missing)}, unexpected={len(unexpected)})")
+            else:
+                if is_main:
+                    print(f"[train] WARNING: no model.safetensors in {args.init_from}")
+        except Exception as e:
+            if is_main:
+                print(f"[train] WARNING: init_from failed ({type(e).__name__}: {e})")
+
+    # --- parameter-efficient training -----------------------------------------
+    trainable = n_params
+    if args.lora:
+        try:
+            from peft import LoraConfig, get_peft_model
+        except ImportError:
+            sys.exit("ERROR: --lora needs peft. pip install peft")
+        lcfg = LoraConfig(
+            r=args.lora_r, lora_alpha=args.lora_alpha, lora_dropout=args.lora_dropout,
+            target_modules=[t.strip() for t in args.lora_targets.split(",") if t.strip()],
+            bias="none", task_type="CAUSAL_LM",
+        )
+        model = get_peft_model(model, lcfg)
+        # Base weights are frozen: no gradients, no optimizer state for them.
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        if is_main:
+            pct = 100 * trainable / n_params
+            # Full AdamW needs ~16 B/param for trainable weights only.
+            print(f"[train] LoRA r={args.lora_r} alpha={args.lora_alpha}: "
+                  f"trainable={trainable:,} ({pct:.2f}% of {n_params:,}) "
+                  f"-> ~{trainable * 16 / 1024**3:.2f} GiB of optimizer state")
+
+    # Activation checkpointing trades compute for memory. Above 500M the
+    # activations otherwise dominate VRAM, so default it on.
+    want_ckpt = args.grad_checkpointing == "on" or (
+        args.grad_checkpointing == "auto" and n_params > 500_000_000)
+    if want_ckpt:
+        model.gradient_checkpointing_enable()
+        model.config.use_cache = False
+        if hasattr(model, "enable_input_require_grads"):
+            # Frozen embeddings + checkpointing otherwise yield no gradients.
+            model.enable_input_require_grads()
+        if is_main:
+            print("[train] gradient checkpointing: on")
+    elif is_main:
+        print("[train] gradient checkpointing: off")
+
     if is_main:
-        print(f"[train] parameters={n_params:,} (instantiated)")
+        print(f"[train] parameters={n_params:,} (instantiated), trainable={trainable:,}")
 
     # ------------------------------------------------------------------------ lr
     lr = args.lr or (1e-3 if smoke else 1.2e-4)
     # Optimizer must be constructed after the model but before prepare().
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.95),
+    # Only trainable parameters go to the optimizer. Under LoRA that is the
+    # adapters (a few million), which is why 1B fits where full FT does not.
+    opt_params = [p for p in model.parameters() if p.requires_grad]
+    if is_main:
+        print(f"[train] optimizer will update {sum(p.numel() for p in opt_params):,} parameters")
+    opt = torch.optim.AdamW(opt_params, lr=lr, betas=(0.9, 0.95),
                             weight_decay=0.1, eps=1e-8)
 
     # ---------------------------------------------------------------------- data
@@ -231,12 +310,19 @@ def main():
         batch = args.micro_batch or max(1, args.batch_tokens // max(1, seq))
 
     if smoke:
-        text = pathlib.Path(args.data).read_text() if args.data else (
-            "def hello(name):\n    return f'Hello, {name}'\n\n"
-            "The quick brown fox jumps over the lazy dog. " * 400)
-        raw = text.encode("utf-8")[: args.bt_tokens]
-        ids = [b % cfg["vocab_size"] for b in raw]
-        tokens = torch.tensor(ids, dtype=torch.long)
+        # A smoke run may point at a real tokenized corpus (uint16 memmap) or at
+        # plain text. Detect which: binary data must NOT be read as utf-8.
+        if args.data and _looks_binary(args.data):
+            import numpy as np
+            mm = np.memmap(args.data, dtype=np.uint16, mode="r")
+            tokens = torch.from_numpy(np.asarray(mm[: args.bt_tokens], dtype=np.int64))
+        else:
+            text = pathlib.Path(args.data).read_text() if args.data else (
+                "def hello(name):\n    return f'Hello, {name}'\n\n"
+                "The quick brown fox jumps over the lazy dog. " * 400)
+            raw = text.encode("utf-8")[: args.bt_tokens]
+            ids = [b % cfg["vocab_size"] for b in raw]
+            tokens = torch.tensor(ids, dtype=torch.long)
     elif args.data:
         import numpy as np
         mm = np.memmap(args.data, dtype=np.uint16, mode="r")
@@ -355,6 +441,7 @@ def main():
 
 def save(torch, accelerator, model, opt, out, step, cfg, args, dtype_name,
          seq, batch, lr, is_main, final_dir=None, tokenizer=None, smoke=False):
+    lora = bool(getattr(args, "lora", False))
     """Write a sharded-safe checkpoint. Only the main process writes to avoid
     N processes racing on the same files."""
     ckpt = final_dir or (out / f"checkpoint-{step}")
@@ -363,7 +450,23 @@ def save(torch, accelerator, model, opt, out, step, cfg, args, dtype_name,
         return
     accelerator.wait_for_everyone()
     unwrapped = accelerator.unwrap_model(model)
-    unwrapped.save_pretrained(ckpt, safe_serialization=True)
+    if lora:
+        # Adapters are ~tens of MB. Saving the frozen base again would duplicate
+        # 2.3 GiB per checkpoint for no reason.
+        try:
+            from peft import PeftModel
+            if isinstance(unwrapped, PeftModel):
+                unwrapped.save_pretrained(ckpt, safe_serialization=True)
+                (ckpt / "ATLAS_LORA.txt").write_text(
+                    "This checkpoint contains LoRA adapters only.\n"
+                    "Load with: PeftModel.from_pretrained(base_model, this_dir)\n"
+                    "Not a standalone model: the base weights are required too.\n")
+            else:
+                unwrapped.save_pretrained(ckpt, safe_serialization=True)
+        except Exception as e:
+            print(f"[train] WARNING: adapter save failed ({e})")
+    else:
+        unwrapped.save_pretrained(ckpt, safe_serialization=True)
 
     if final_dir is not None:
         # Tokenizer must ship with the weights or the checkpoint cannot be served.
@@ -403,6 +506,9 @@ def save(torch, accelerator, model, opt, out, step, cfg, args, dtype_name,
         "num_processes": accelerator.num_processes,
         "distributed_type": str(accelerator.distributed_type),
         "compute_dtype": dtype_name,
+        "lora": bool(getattr(args, "lora", False)),
+        "lora_r": getattr(args, "lora_r", None) if getattr(args, "lora", False) else None,
+        "trainable_parameters": (sum(p.numel() for p in unwrapped.parameters() if p.requires_grad)),
         "seq_len": seq,
         "micro_batch": batch,
         "grad_accum": args.grad_accum,
