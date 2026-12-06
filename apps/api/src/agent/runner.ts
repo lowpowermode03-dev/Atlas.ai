@@ -26,6 +26,26 @@ export interface PendingConfirmation { id: string; action: string; detail: strin
 
 const pending = new Map<string, PendingConfirmation>();
 
+/**
+ * Confirmation gates need a process that stays alive between the "approve?"
+ * event and the client's approval request. Long-lived hosts have that; a
+ * serverless function does not (each invocation is isolated). Rather than
+ * hang a session forever, we detect it and fail with a clear explanation.
+ */
+const STATEFUL = process.env.ATLAS_SERVERLESS !== "true";
+
+function waitForApproval(sessionId: string, action: string, detail: string): Promise<boolean> {
+  if (!STATEFUL) {
+    throw new Error(
+      "This agent mode needs a confirmation gate, which requires a long-lived API host. " +
+      "Atlas Codex agent sessions are supported on the standalone gateway deployment " +
+      "(Render/Docker); this serverless function cannot pause and resume a session. " +
+      "Ask, plan and architect modes work without confirmation gates."
+    );
+  }
+  return new Promise<boolean>((resolve) => pending.set(sessionId, { id: sessionId, action, detail, resolve }));
+}
+
 export function resolveConfirmation(sessionId: string, approved: boolean): boolean {
   const p = pending.get(sessionId);
   if (!p) return false;
@@ -103,7 +123,7 @@ export async function runAgent(opts: {
       if (e.delete) {
         emit({ type: "confirmation_required", action: "delete_file", path: e.path,
                detail: `Delete ${e.path}? This is destructive and requires your confirmation.` });
-        const approved = await new Promise<boolean>((resolve) => pending.set(opts.sessionId, { id: opts.sessionId, action: "delete_file", detail: e.path, resolve }));
+        const approved = await waitForApproval(opts.sessionId, "delete_file", e.path);
         if (!approved) { emit({ type: "edit_skipped", path: e.path, reason: "not_confirmed" }); continue; }
         await db().from("project_files").delete().eq("project_id", opts.projectId).eq("path", e.path);
         emit({ type: "file_deleted", path: e.path }); changed++;
@@ -123,7 +143,7 @@ export async function runAgent(opts: {
 
   // 5. Summary + deployment preparation (no deploy without confirmation)
   emit({ type: "confirmation_required", action: "production_deploy", detail: "Prepare a production deployment? This requires your confirmation and a connected deployment integration (Vercel/Netlify/Render/Railway)." });
-  const deployApproved = await new Promise<boolean>((resolve) => pending.set(opts.sessionId, { id: opts.sessionId, action: "production_deploy", detail: "deploy", resolve }));
+  const deployApproved = await waitForApproval(opts.sessionId, "production_deploy", "Prepare a production deployment?");
   emit({ type: "deployment_preparation", approved: deployApproved,
          note: deployApproved ? "Deployment preparation approved; use the Deployments page to trigger a real deployment via your connected provider." : "Deployment not approved; changes remain in the project." });
 
