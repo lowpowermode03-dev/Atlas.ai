@@ -19,7 +19,12 @@ export function HealthProvider({ children }: { children: React.ReactNode }) {
   const reload = useCallback(() => {
     get<HealthState>("/status").then(setHealth).catch((e) => setHealth({
       ok: false, database: { configured: false, reachable: null },
-      inference: { reachable: false, native_available: false, detail: e.detail || e.message },
+      inference: {
+        reachable: false, native_available: false,
+        detail: e.message === "backend_not_configured"
+          ? "The Atlas API gateway is not connected to this deployment (set VITE_API_URL)."
+          : (e.detail || e.message),
+      },
     }));
   }, []);
   useEffect(() => { reload(); const t = setInterval(reload, 30_000); return () => clearInterval(t); }, [reload]);

@@ -1,6 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../lib/useAuth";
+import { apiConfigured } from "../lib/api";
 import { useHealth } from "../lib/serviceStatus";
 import { useApi } from "../lib/useApi";
 import { Badge, Section, Spinner, StatusDot } from "../components/ui";
@@ -43,6 +44,21 @@ export default function Home() {
           <Link to="/codex" className="btn-outline px-4 py-2">Launch Codex</Link>
         </div>
       </div>
+
+      {!apiConfigured ? (
+        <div className="mt-6 rounded-md border border-ink-600 bg-ink-900 px-4 py-3 text-xs leading-relaxed text-ink-300">
+          <p className="font-semibold text-ink-100">This is the static frontend build.</p>
+          <p className="mt-1">
+            The Atlas API gateway is a separate service (Vercel hosts the SPA only, as required by the architecture).
+            Accounts, chat, Codex, projects, integrations and admin statistics all run through that gateway. Build this
+            frontend with <span className="font-mono text-ink-200">VITE_API_URL</span> pointing at your deployed gateway to
+            activate every feature — see <span className="font-mono text-ink-200">docs/DEPLOYMENT.md</span>.
+          </p>
+          <p className="mt-1 text-ink-500">
+            Nothing here is simulated: with no gateway connected the UI reports exactly that instead of pretending to work.
+          </p>
+        </div>
+      ) : null}
 
       {inf && !inf.native_available ? (
         <div className="mt-6 rounded-md border border-warn/30 bg-warn/10 px-4 py-3 text-xs leading-relaxed text-warn">
