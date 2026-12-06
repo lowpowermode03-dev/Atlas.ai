@@ -157,7 +157,7 @@ export default function Chat() {
   }, []);
 
   useEffect(() => {
-    get<{ models: ModelRow[] }>("/models").then((r) => setModels(r.models.filter((m) => m.id !== "atlas-dev-tiny"))).catch(() => {});
+    get<{ models: ModelRow[] }>("/models").then((r) => setModels(r.models.filter((m) => !m.id.startsWith("atlas-dev-")))).catch(() => {});
     get<{ user: any }>("/auth/me").then((r) => setInstructions(r.user?.custom_instructions || "")).catch(() => {});
     void loadConvs();
   }, [loadConvs]);

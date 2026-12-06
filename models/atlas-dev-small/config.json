@@ -1,0 +1,14 @@
+{
+  "architecture_type": "decoder_transformer_swiglu",
+  "hidden_size": 256,
+  "num_layers": 6,
+  "num_heads": 4,
+  "num_kv_heads": 2,
+  "head_dim": 64,
+  "intermediate_size": 688,
+  "vocab_size": 16000,
+  "tie_embeddings": false,
+  "max_position_embeddings": 512,
+  "vision_params": 0,
+  "_dev_only": true
+}

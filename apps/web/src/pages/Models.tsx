@@ -17,7 +17,7 @@ export default function Models() {
   const { data, error, loading, reload } = useApi<{ models: ModelRow[]; inference_note: string | null; inference_configured?: boolean; native_inference_available?: boolean }>("/models");
   const { health } = useHealth();
   const [detail, setDetail] = useState<ModelRow | null>(null);
-  const models = (data?.models || []).filter((m) => m.id !== "atlas-dev-tiny");
+  const models = (data?.models || []).filter((m) => !String(m.id).startsWith("atlas-dev-"));
 
   return (
     <div className="mx-auto max-w-6xl px-5 py-8 lg:px-8">

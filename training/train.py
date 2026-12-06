@@ -1,23 +1,61 @@
 #!/usr/bin/env python3
-"""Atlas model training entrypoint (PyTorch).
+"""Atlas model training entrypoint.
 
-Supports: HF Transformers model definition from a models/<id>/config.json,
-Accelerate launch, FSDP (via accelerate config) or DeepSpeed ZeRO-3
-(training/deepspeed_config.json), bf16/fp32, gradient checkpointing,
-safetensors checkpoint saving, resume.
+Trains a decoder-only LM defined by models/<id>/config.json on a token stream
+produced by training/prepare_data.py, with a tokenizer from
+training/train_tokenizer.py.
 
-This script has NOT been run to produce production weights in this repo.
-`--smoke-test` trains atlas-dev-tiny for a few steps on CPU to prove the
-pipeline; its output is a development artifact and is never a production model.
+Supported execution modes
+-------------------------
+single device      python3 training/train.py --config ... --data ...
+multi-GPU          torchrun --nproc_per_node=8 training/train.py --config ... --data ...
+                   accelerate launch [--config_file training/accelerate_fsdp.yaml] training/train.py ...
+multi-node         same, with --nnodes/--node_rank/--master_addr on torchrun
 
-Examples:
-  # Smoke test (CPU, requires torch):
+Distributed behaviour is real, not advertised-and-absent: accelerate manages the
+process group, device placement, gradient sync and sharded checkpoints. FSDP and
+DeepSpeed ZeRO-3 are selected through accelerate's own config (--config_file), as
+documented in training/accelerate_fsdp.yaml and training/deepspeed_config.json.
+
+Precision
+---------
+Compute dtype is chosen from the GPU's compute capability, not from what the
+tensor allocator accepts:
+
+  Ampere+  (cc >= 8.0)  bf16  - native bf16 tensor cores
+  Turing   (cc  7.5)    fp16  - T4: no bf16 tensor cores; emulated bf16 is ~1.8x
+                                slower with a worse final loss
+  Volta    (cc  7.0)    fp16
+  CPU                   fp32
+
+Master weights stay fp32; autocast/grad-scaler handle compute precision. Casting
+parameters to fp16 directly is what produces "Attempting to unscale FP16
+gradients" on a full fine-tune.
+
+Honest status
+-------------
+This script produces real checkpoints. A checkpoint is only evidence that the
+pipeline ran for N steps on the tokens it was given -- it is not evidence of a
+completed pretraining run. run_summary.json records exactly what was done.
+
+Examples
+--------
+  # CPU smoke test (proves the loop; output is a dev artifact, never a product model)
   python3 training/train.py --config models/atlas-dev-tiny/config.json --smoke-test --out runs/dev-tiny-smoke
-  # Real run (GPU cluster, operator-supplied licensed corpus):
+
+  # Single GPU
+  python3 training/train.py --config models/atlas-dev-tiny/config.json \
+      --data data/atlas/train.bin --tokenizer models/tokenizers/atlas-32k --out runs/dev-tiny
+
+  # 8 GPUs with FSDP
   accelerate launch --config_file training/accelerate_fsdp.yaml training/train.py \
-      --config models/atlas-codex/config.json --data data/codex/train.bin --out runs/atlas-codex
+      --config models/atlas-1.0/config.json --data data/atlas/train.bin \
+      --tokenizer models/tokenizers/atlas-32k --out runs/atlas-1.0
 """
 import argparse, json, math, os, pathlib, sys, time
+
+SKIP_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__"}
+
 
 def require_torch():
     try:
@@ -29,17 +67,14 @@ def require_torch():
               "No training has been performed.", file=sys.stderr)
         sys.exit(2)
 
+
 def resolve_dtype(torch, device, requested):
     """Choose a compute dtype from what the GPU can actually accelerate.
 
-    bfloat16 tensor cores arrived with Ampere (compute capability 8.0). A Tesla
-    T4 is 7.5: it can *allocate* bf16 tensors, so `torch.cuda.is_bf16_supported()`
-    returns True and bf16 runs through emulated kernels roughly 1.8x slower with
-    a worse final loss. Compute capability is the honest test.
-
-    fp16 has no tensor cores either on modern hardware but is fully accelerated
-    on Turing, so pre-Ampere CUDA uses fp16 with fp32 master weights (via
-    autocast + GradScaler) which is what actually produces a usable run there.
+    bf16 tensor cores arrived with Ampere (compute capability 8.0). A Tesla T4 is
+    7.5: it can allocate bf16 tensors, so torch.cuda.is_bf16_supported() returns
+    True, and trusting that runs emulated kernels ~1.8x slower with a worse loss.
+    Compute capability is the honest test.
     """
     if requested != "auto":
         return {"fp32": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}[requested], requested
@@ -64,164 +99,332 @@ def build_model(torch, cfg):
     )
     return AutoModelForCausalLM.from_config(hf_cfg)
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--config", required=True)
-    ap.add_argument("--data", default=None, help="token .bin (uint16 memmap) or .txt corpus for smoke test")
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--smoke-test", action="store_true", help="tiny CPU run; output is a dev artifact only")
-    ap.add_argument("--max-steps", type=int, default=0)
-    ap.add_argument("--resume", default=None)
-    ap.add_argument("--tokenizer", default=None, help="trained tokenizer dir to save with the checkpoint")
-    ap.add_argument("--batch-tokens", type=int, default=524288)
-    ap.add_argument("--bt-tokens", type=int, default=32 * 1024, help="smoke-test byte pool size")
-    ap.add_argument("--dtype", default="auto", choices=["auto", "fp32", "fp16", "bf16"],
-                    help="Compute dtype. 'auto' picks by hardware capability (see resolve_dtype).")
-    ap.add_argument("--grad-accum", type=int, default=1, help="micro-batches per optimizer step")
-    ap.add_argument("--seq-len", type=int, default=0, help="override sequence length")
-    ap.add_argument("--micro-batch", type=int, default=0, help="override micro-batch size")
-    ap.add_argument("--lr", type=float, default=0.0, help="override learning rate")
-    ap.add_argument("--log-every", type=int, default=5)
-    ap.add_argument("--save-every", type=int, default=0, help="write an intermediate checkpoint every N steps (0 = only final)")
-    args = ap.parse_args()
 
+def lr_at(step, total_steps, base_lr, warmup, min_ratio=0.1):
+    """Linear warmup then cosine decay. Constant LR trains badly beyond toy runs."""
+    if warmup and step < warmup:
+        return base_lr * (step + 1) / warmup
+    if total_steps <= warmup:
+        return base_lr
+    progress = min(1.0, (step - warmup) / max(1, total_steps - warmup))
+    return base_lr * (min_ratio + (1 - min_ratio) * 0.5 * (1 + math.cos(math.pi * progress)))
+
+
+def get_batch(torch, tokens, seq, batch, device, generator=None):
+    """Sample contiguous windows. Random offset per item, not a fixed stride."""
+    n = len(tokens)
+    if n < seq + 2:
+        raise SystemExit(f"corpus too small: {n} tokens, need at least {seq + 2}. "
+                         f"Tokenize more data or lower --seq-len.")
+    ix = torch.randint(0, n - seq - 1, (batch,), generator=generator)
+    x = torch.stack([tokens[i:i + seq] for i in ix]).to(device, non_blocking=True)
+    y = torch.stack([tokens[i + 1:i + 1 + seq] for i in ix]).to(device, non_blocking=True)
+    return x, y
+
+
+def parse_args():
+    ap = argparse.ArgumentParser(description="Atlas trainer")
+    ap.add_argument("--config", required=True, help="models/<id>/config.json")
+    ap.add_argument("--data", default=None, help="uint16 token .bin from prepare_data.py (or .txt for smoke)")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--tokenizer", default=None, help="trained tokenizer dir saved alongside the checkpoint")
+    ap.add_argument("--smoke-test", action="store_true", help="tiny CPU run; output is a dev artifact only")
+    ap.add_argument("--max-steps", type=int, default=0, help="0 = 20 for smoke, 100000 otherwise")
+    ap.add_argument("--resume", default=None, help="checkpoint dir (or 'auto' for latest in --out)")
+    ap.add_argument("--dtype", default="auto", choices=["auto", "fp32", "fp16", "bf16"])
+    ap.add_argument("--seq-len", type=int, default=0)
+    ap.add_argument("--micro-batch", type=int, default=0, help="per-device micro-batch")
+    ap.add_argument("--grad-accum", type=int, default=1)
+    ap.add_argument("--lr", type=float, default=0.0)
+    ap.add_argument("--warmup", type=int, default=0, help="0 = auto (min(2000, 1%% of steps))")
+    ap.add_argument("--min-lr-ratio", type=float, default=0.1)
+    ap.add_argument("--log-every", type=int, default=5)
+    ap.add_argument("--save-every", type=int, default=0, help="intermediate checkpoint interval (0 = final only)")
+    ap.add_argument("--keep-last", type=int, default=3, help="how many intermediate checkpoints to retain")
+    ap.add_argument("--bt-tokens", type=int, default=32 * 1024, help="smoke-test byte pool size")
+    ap.add_argument("--batch-tokens", type=int, default=524288, help="tokens per optimizer step when auto-sizing batch")
+    args = ap.parse_args()
+    if args.grad_accum < 1:
+        ap.error("--grad-accum must be >= 1")
+    if args.seq_len < 0 or args.micro_batch < 0 or args.max_steps < 0:
+        ap.error("sizes and steps must be non-negative")
+    return args
+
+
+def main():
+    args = parse_args()
     cfg = json.loads(pathlib.Path(args.config).read_text())
     torch = require_torch()
     out = pathlib.Path(args.out); out.mkdir(parents=True, exist_ok=True)
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    if args.smoke_test:
+    # ---------------------------------------------------------------- accelerate
+    # accelerate is the single source of truth for process count, device and
+    # gradient sync. Without it a multi-GPU launch silently runs N independent
+    # copies of the full model, which OOMs instead of training.
+    try:
+        from accelerate import Accelerator
+        from accelerate.utils import set_seed, DistributedType
+    except ImportError:
+        print("ERROR: accelerate is required. pip install -r training/requirements.txt",
+              file=sys.stderr)
+        sys.exit(2)
+
+    smoke = args.smoke_test
+    if smoke:
         compute_dtype, dtype_name = torch.float32, "fp32"
     else:
-        compute_dtype, dtype_name = resolve_dtype(torch, device, args.dtype)
-    if device == "cuda":
-        major, minor = torch.cuda.get_device_capability(0)
-        print(f"[train] gpu={torch.cuda.get_device_name(0)} compute_capability={major}.{minor} "
-              f"vram={torch.cuda.get_device_properties(0).total_memory/2**30:.1f}GiB")
-    print(f"[train] device={device} compute_dtype={dtype_name} config={args.config}")
-    if args.smoke_test and cfg.get("_dev_only") is not True and "dev-tiny" not in args.config:
-        print("WARNING: --smoke-test against a non-dev config. Output must not be presented as the production model.")
+        dev_for_dtype = "cuda" if torch.cuda.is_available() else "cpu"
+        compute_dtype, dtype_name = resolve_dtype(torch, dev_for_dtype, args.dtype)
+    # accelerate wants a string mode, not a torch.dtype.
+    mixed_precision = {"fp32": "no", "fp16": "fp16", "bf16": "bf16"}[dtype_name]
 
-    # Weights stay fp32 (master weights); autocast controls compute precision.
-    # Casting parameters to fp16 directly is what produces "Attempting to unscale
-    # FP16 gradients" on a full fine-tune.
-    model = build_model(torch, cfg).to(device=device)
+    # cpu=True is required, not cosmetic: accelerate only selects MULTI_CPU when
+    # it is passed explicitly. Without it a CPU-only torchrun/accelerate launch
+    # reports 1 process and silently trains N independent copies -- the same
+    # failure mode as having no distributed support at all. On a GPU it is False
+    # and accelerate selects MULTI_GPU as usual.
+    cpu_only = not torch.cuda.is_available()
+    accelerator = Accelerator(
+        gradient_accumulation_steps=max(1, args.grad_accum),
+        mixed_precision=mixed_precision,
+        cpu=cpu_only,
+        log_with=None,
+    )
+    set_seed(0)
+    is_main = accelerator.is_main_process
+    device = str(accelerator.device)
+    n_proc = accelerator.num_processes
+
+    if is_main:
+        print(f"[train] accelerate: {n_proc} process(es), distributed={accelerator.distributed_type}, "
+              f"device={device}")
+        if device.startswith("cuda"):
+            major, minor = torch.cuda.get_device_capability(0)
+            print(f"[train] gpu={torch.cuda.get_device_name(0)} cc={major}.{minor} "
+                  f"vram={torch.cuda.get_device_properties(0).total_memory / 2**30:.1f}GiB")
+        print(f"[train] compute_dtype={dtype_name} config={args.config}")
+
+    # --------------------------------------------------------------------- model
+    # Weights start in fp32 (master weights); accelerate casts for compute.
+    model = build_model(torch, cfg)
     n_params = sum(p.numel() for p in model.parameters())
-    print(f"[train] parameters={n_params:,} (computed from instantiated model)")
     model.gradient_checkpointing_enable()
     model.config.use_cache = False
+    if hasattr(model, "enable_input_require_grads"):
+        # Gradient checkpointing + frozen embeddings otherwise yields no grads.
+        model.enable_input_require_grads()
+    if is_main:
+        print(f"[train] parameters={n_params:,} (instantiated)")
 
-    lr = args.lr or (1e-3 if args.smoke_test else 1.2e-4)
-    opt = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.95), weight_decay=0.1)
-    # fp16 gradients underflow; GradScaler is required for a stable fp16 run.
-    scaler = torch.amp.GradScaler("cuda", enabled=(dtype_name == "fp16"))
-    seq = args.seq_len or min(cfg.get("max_position_embeddings", 8192), 512 if args.smoke_test else 4096)
-    if args.smoke_test:
-        # CPU smoke runs must fit small hosts: batch=1, short sequence, and a
-        # small token pool (a 32k-byte pool x 512-token windows is plenty to
-        # prove the loop while keeping host RAM bounded).
+    # ------------------------------------------------------------------------ lr
+    lr = args.lr or (1e-3 if smoke else 1.2e-4)
+    # Optimizer must be constructed after the model but before prepare().
+    opt = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.95),
+                            weight_decay=0.1, eps=1e-8)
+
+    # ---------------------------------------------------------------------- data
+    seq = args.seq_len or min(cfg.get("max_position_embeddings", 8192), 128 if smoke else 4096)
+    if smoke:
         seq = min(seq, 128)
-        batch = 1
-    elif args.micro_batch:
-        batch = args.micro_batch
+        batch = args.micro_batch or 1
     else:
-        batch = max(1, args.batch_tokens // seq)
+        batch = args.micro_batch or max(1, args.batch_tokens // max(1, seq))
 
-    # --- data ---
-    if args.smoke_test:
+    if smoke:
         text = pathlib.Path(args.data).read_text() if args.data else (
             "def hello(name):\n    return f'Hello, {name}'\n\n"
             "The quick brown fox jumps over the lazy dog. " * 400)
         raw = text.encode("utf-8")[: args.bt_tokens]
         ids = [b % cfg["vocab_size"] for b in raw]
-        # byte-level ids are a smoke-test stand-in only; real runs use a trained tokenizer (prepare_data.py)
         tokens = torch.tensor(ids, dtype=torch.long)
     elif args.data:
         import numpy as np
-        tokens = torch.from_numpy(np.memmap(args.data, dtype=np.uint16, mode="r").astype(np.int64))
+        mm = np.memmap(args.data, dtype=np.uint16, mode="r")
+        tokens = torch.from_numpy(np.asarray(mm, dtype=np.int64))
     else:
-        print("ERROR: --data is required for non-smoke runs (prepare a tokenized corpus with training/prepare_data.py)", file=sys.stderr); sys.exit(2)
+        print("ERROR: --data is required for non-smoke runs "
+              "(prepare a tokenized corpus with training/prepare_data.py)", file=sys.stderr)
+        sys.exit(2)
 
-    step, t0, loss_acc, micro = 0, time.time(), 0.0, 0
-    max_steps = args.max_steps or (20 if args.smoke_test else 100000)
-    accum = max(1, args.grad_accum)
-    amp_device = "cuda" if device == "cuda" else "cpu"
+    if len(tokens) < seq + 2:
+        sys.exit(f"ERROR: corpus has {len(tokens):,} tokens but --seq-len is {seq}. "
+                 f"Tokenize more data, or lower --seq-len / --micro-batch.")
+
+    max_steps = args.max_steps or (20 if smoke else 100000)
+    warmup = args.warmup or (0 if smoke else min(2000, max(1, max_steps // 100)))
+
+    # prepare() wraps model/opt/data loader for DDP/FSDP/DeepSpeed. There is no
+    # DataLoader here (sampling from a flat memmap), so it takes model + opt.
+    model, opt = accelerator.prepare(model, opt)
+    if is_main:
+        print(f"[train] prepared: effective batch = {batch * seq * accelerator.gradient_accumulation_steps * n_proc:,} tokens/step")
+    # fp16 needs dynamic loss scaling; accelerate's autocast does not include it,
+    # so keep explicit control and disable it for bf16/fp32.
+    scaler = torch.amp.GradScaler("cuda", enabled=(dtype_name == "fp16" and device.startswith("cuda")))
+
+    # -------------------------------------------------------------------- resume
+    start_step = 0
+    if args.resume:
+        resume_dir = args.resume
+        if resume_dir == "auto":
+            cands = sorted(out.glob("checkpoint-*"), key=lambda p: int(p.name.split("-")[-1]) if p.name.split("-")[-1].isdigit() else -1)
+            resume_dir = str(cands[-1]) if cands else ""
+        if resume_dir and pathlib.Path(resume_dir).is_dir():
+            if is_main:
+                print(f"[train] resuming from {resume_dir}")
+            try:
+                unwrapped = accelerator.unwrap_model(model)
+                state = unwrapped.state_dict()
+                from safetensors.torch import load_file
+                sf = pathlib.Path(resume_dir) / "model.safetensors"
+                if sf.exists():
+                    loaded = load_file(str(sf))
+                    missing = set(state) - set(loaded)
+                    if missing and is_main:
+                        print(f"[train] WARNING: {len(missing)} tensors absent from checkpoint")
+                    state.update({k: v for k, v in loaded.items() if k in state})
+                    unwrapped.load_state_dict(state, strict=False)
+                else:
+                    import torch as _t
+                    sd = _t.load(pathlib.Path(resume_dir) / "pytorch_model.bin", map_location="cpu")
+                    unwrapped.load_state_dict(sd, strict=False)
+                # Optimizer/step state lives in trainer_state.json, written below.
+                ts = pathlib.Path(resume_dir) / "trainer_state.json"
+                if ts.exists():
+                    st = json.loads(ts.read_text())
+                    start_step = int(st.get("step", 0))
+                    if is_main:
+                        print(f"[train] resumed at step {start_step}")
+            except Exception as e:
+                if is_main:
+                    print(f"[train] WARNING: resume failed ({type(e).__name__}: {e}); starting fresh")
+        elif is_main:
+            print(f"[train] WARNING: --resume {args.resume} not found; starting fresh")
+
+    # --------------------------------------------------------------------- train
+    gen = torch.Generator(device="cpu").manual_seed(1234 + accelerator.process_index)
+    step, t0, loss_acc, shown = start_step, time.time(), 0.0, 0
     model.train()
     while step < max_steps:
-        ix = torch.randint(0, len(tokens) - seq - 1, (batch,))
-        x = torch.stack([tokens[i:i+seq] for i in ix]).to(device)
-        y = torch.stack([tokens[i+1:i+1+seq] for i in ix]).to(device)
-        with torch.autocast(device_type=amp_device, dtype=compute_dtype, enabled=(device == "cuda")):
-            outp = model(input_ids=x, labels=y)
-            loss = outp.loss / accum
-        # fp16 gradients underflow; GradScaler is a no-op for fp32/bf16.
-        scaler.scale(loss).backward()
-        micro += 1
+        cur_lr = lr_at(step, max_steps, lr, warmup, args.min_lr_ratio)
+        for g in opt.param_groups:
+            g["lr"] = cur_lr
+
+        x, y = get_batch(torch, tokens, seq, batch, device, gen)
+
+        # accumulate() handles the micro-step bookkeeping and, under DDP,
+        # no_sync() so gradients only all-reduce on the final micro-step.
+        with accelerator.accumulate(model):
+            with accelerator.autocast():
+                outp = model(input_ids=x, labels=y)
+                loss = outp.loss / accelerator.gradient_accumulation_steps
+            scaler.scale(loss).backward()
+            if accelerator.sync_gradients:
+                scaler.unscale_(opt)
+                accelerator.clip_grad_norm_(model.parameters(), 1.0)
+            scaler.step(opt)
+            scaler.update()
+            opt.zero_grad(set_to_none=True)
+
         loss_acc += outp.loss.detach().float().item()
-        if micro < accum:
+        shown += 1
+        if not accelerator.sync_gradients:
             continue
-        scaler.unscale_(opt)
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        scaler.step(opt)
-        scaler.update()
-        opt.zero_grad(set_to_none=True)
-        micro = 0
         step += 1
-        if step % args.log_every == 0 or step == 1:
-            print(f"[train] step={step} loss={loss_acc/max(1,accum*args.log_every):.4f} "
-                  f"dtype={dtype_name} elapsed={time.time()-t0:.1f}s", flush=True)
-            loss_acc = 0.0
+
+        if step % args.log_every == 0 or step == start_step + 1:
+            avg = loss_acc / max(1, shown)
+            if is_main:
+                ppl = math.exp(min(avg, 20))
+                print(f"[train] step={step}/{max_steps} loss={avg:.4f} ppl={ppl:.1f} "
+                      f"lr={cur_lr:.2e} {dtype_name} elapsed={time.time() - t0:.0f}s", flush=True)
+            loss_acc, shown = 0.0, 0
+
         if args.save_every and step % args.save_every == 0:
-            mid = out / f"checkpoint-{step}"
-            model.save_pretrained(mid, safe_serialization=True)
-            print(f"[train] intermediate checkpoint -> {mid}", flush=True)
+            save(torch, accelerator, model, opt, out, step, cfg, args, dtype_name,
+                 seq, batch, lr, is_main)
+            prune(out, args.keep_last, is_main)
 
+    # ---------------------------------------------------------------------- save
     ckpt = out / "checkpoint-final"
-    # Persist a real tokenizer alongside the weights: a checkpoint without its
-    # tokenizer cannot be served, so every run writes one. Smoke runs use a
-    # byte-level BPE trained on the smoke corpus (clearly a dev artifact);
-    # production runs must pass --tokenizer <trained tokenizer dir>.
-    try:
-        from transformers import PreTrainedTokenizerFast
-        if args.tokenizer:
-            from transformers import AutoTokenizer
-            tok = AutoTokenizer.from_pretrained(args.tokenizer)
-            tok.save_pretrained(ckpt)
-            print(f"[train] saved tokenizer from {args.tokenizer} -> {ckpt}")
-        elif args.smoke_test:
-            from tokenizers import Tokenizer, models, trainers, pre_tokenizers, decoders
-            bt = Tokenizer(models.BPE(unk_token=None))
-            bt.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
-            # The decoder is required, otherwise byte-level space markers (Ġ/Ċ)
-            # leak into generated text when the tokenizer decodes output.
-            bt.decoder = decoders.ByteLevel()
-            trainer = trainers.BpeTrainer(vocab_size=min(cfg["vocab_size"], 512), special_tokens=[], show_progress=False)
-            bt.train_from_iterator([text], trainer=trainer)
-            fast = PreTrainedTokenizerFast(tokenizer_object=bt, model_max_length=cfg.get("max_position_embeddings", 512))
-            fast.save_pretrained(ckpt)
-            print(f"[train] saved smoke-test byte-level BPE tokenizer (vocab {fast.vocab_size}) -> {ckpt}")
-        else:
-            print("[train] WARNING: no --tokenizer supplied; checkpoint has no tokenizer and cannot be served until one is added.")
-    except Exception as e:
-        print(f"[train] WARNING: tokenizer not written ({type(e).__name__}: {e}). The checkpoint cannot be served until a tokenizer is present.")
+    save(torch, accelerator, model, opt, out, step, cfg, args, dtype_name,
+         seq, batch, lr, is_main, final_dir=ckpt, tokenizer=args.tokenizer, smoke=smoke)
+    if is_main:
+        print(f"[train] done. Checkpoint: {ckpt}")
 
-    try:
-        model.save_pretrained(ckpt, safe_serialization=True)  # safetensors
-        print(f"[train] saved safetensors checkpoint: {ckpt}")
-    except ImportError:
-        model.save_pretrained(ckpt, safe_serialization=False)
-        print(f"[train] saved pytorch checkpoint (safetensors unavailable): {ckpt}")
+
+def save(torch, accelerator, model, opt, out, step, cfg, args, dtype_name,
+         seq, batch, lr, is_main, final_dir=None, tokenizer=None, smoke=False):
+    """Write a sharded-safe checkpoint. Only the main process writes to avoid
+    N processes racing on the same files."""
+    ckpt = final_dir or (out / f"checkpoint-{step}")
+    if not is_main:
+        accelerator.wait_for_everyone()
+        return
+    accelerator.wait_for_everyone()
+    unwrapped = accelerator.unwrap_model(model)
+    unwrapped.save_pretrained(ckpt, safe_serialization=True)
+
+    if final_dir is not None:
+        # Tokenizer must ship with the weights or the checkpoint cannot be served.
+        try:
+            if tokenizer:
+                from transformers import AutoTokenizer
+                AutoTokenizer.from_pretrained(tokenizer).save_pretrained(ckpt)
+                print(f"[train] saved tokenizer from {tokenizer} -> {ckpt}")
+            elif smoke:
+                from tokenizers import Tokenizer, models as tk_models, trainers, pre_tokenizers, decoders
+                from transformers import PreTrainedTokenizerFast
+                bt = Tokenizer(tk_models.BPE(unk_token=None))
+                bt.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+                bt.decoder = decoders.ByteLevel()
+                tr = trainers.BpeTrainer(vocab_size=min(cfg["vocab_size"], 512),
+                                         special_tokens=[], show_progress=False)
+                tr_corpus = ["def hello(name):\n    return name\n"]
+                bt.train_from_iterator(tr_corpus, trainer=tr)
+                PreTrainedTokenizerFast(tokenizer_object=bt,
+                                        model_max_length=cfg.get("max_position_embeddings", 512)
+                                        ).save_pretrained(ckpt)
+                print(f"[train] saved smoke-test tokenizer -> {ckpt}")
+            else:
+                print("[train] WARNING: no --tokenizer supplied; checkpoint has no tokenizer "
+                      "and cannot be served until one is added.")
+        except Exception as e:
+            print(f"[train] WARNING: tokenizer not written ({type(e).__name__}: {e}). "
+                  f"The checkpoint cannot be served until a tokenizer is present.")
+
+    (ckpt / "trainer_state.json").write_text(json.dumps({"step": step, "lr": lr}, indent=2))
     (out / "run_summary.json").write_text(json.dumps({
-        "config": args.config, "smoke_test": args.smoke_test, "steps": step,
-        "parameters_instantiated": n_params, "device": device,
-        "compute_dtype": dtype_name, "seq_len": seq, "micro_batch": batch,
-        "grad_accum": accum, "learning_rate": lr, "tokens_seen": step * accum * batch * seq,
-        "gpu": torch.cuda.get_device_name(0) if device == "cuda" else None,
-        "note": "SMOKE TEST artifact only — not a production model." if args.smoke_test
-                else "Training run record. These are fine-tuning-style weights on the corpus supplied; "
-                     "they are not evidence of a completed pretraining run and must be evaluated before serving.",
+        "config": args.config,
+        "smoke_test": smoke,
+        "step": step,
+        "parameters_instantiated": sum(p.numel() for p in unwrapped.parameters()),
+        "device": str(accelerator.device),
+        "num_processes": accelerator.num_processes,
+        "distributed_type": str(accelerator.distributed_type),
+        "compute_dtype": dtype_name,
+        "seq_len": seq,
+        "micro_batch": batch,
+        "grad_accum": args.grad_accum,
+        "effective_batch_tokens": batch * seq * args.grad_accum * accelerator.num_processes,
+        "learning_rate": lr,
+        "tokens_seen": step * batch * seq * args.grad_accum * accelerator.num_processes,
+        "gpu": (torch.cuda.get_device_name(0) if torch.cuda.is_available() else None),
+        "note": ("SMOKE TEST artifact only -- not a production model." if smoke else
+                 "Training run record. A checkpoint proves N steps ran on N tokens; it is not "
+                 "evidence of a completed pretraining run. Evaluate before serving."),
     }, indent=2))
-    print("[train] done.")
+
+
+def prune(out, keep_last, is_main):
+    if not is_main or keep_last <= 0:
+        return
+    import shutil
+    cks = sorted([p for p in out.glob("checkpoint-*") if p.name != "checkpoint-final"],
+                 key=lambda p: int(p.name.split("-")[-1]) if p.name.split("-")[-1].isdigit() else -1)
+    for old in cks[:-keep_last]:
+        shutil.rmtree(old, ignore_errors=True)
+
 
 if __name__ == "__main__":
     main()

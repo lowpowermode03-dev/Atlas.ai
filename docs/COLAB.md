@@ -85,6 +85,23 @@ models stay marked `architecture_specified` until real production runs happen.
 
 ---
 
+## The notebook (fastest path)
+
+`notebooks/train_atlas_colab.ipynb` contains this entire guide as 12 runnable
+cells: hardware check, install, architecture selection, corpus build, tokenizer,
+tokenisation, training, resume, verification, evaluation, Drive persistence, and
+serving. Every command in it was executed before it was committed.
+
+```python
+# in Colab
+!git clone -q https://github.com/lowpowermode03-dev/Atlas.ai.git
+%cd Atlas.ai
+!pip install -q -r training/requirements.txt
+```
+Then open `notebooks/train_atlas_colab.ipynb` and **Runtime → Run all**.
+
+The prose below explains each cell and why it exists.
+
 ## Step-by-step on Colab
 
 ### 1. Select the GPU
@@ -284,6 +301,33 @@ from Colab's units. Eight A100s (the realistic minimum for Atlas 2.0) runs on th
 order of $10–25/hour on a cloud provider. A credible pretraining attempt for
 Atlas 1.0 is a five-figure spend in GPU time. That is the real answer to "how do
 I train this", and it is better said now than discovered later.
+
+## Multi-GPU (when you have a real cluster)
+
+`train.py` uses `accelerate`, so FSDP and DeepSpeed are selected through its
+config, not through flags this script invents:
+
+```bash
+# 8 GPUs, FSDP
+accelerate launch --config_file training/accelerate_fsdp.yaml training/train.py \
+    --config models/atlas-1.0/config.json \
+    --data data/atlas/train.bin \
+    --tokenizer models/tokenizers/atlas-32k \
+    --out runs/atlas-1.0 --seq-len 4096 --micro-batch 1 --grad-accum 8
+
+# or plain torchrun
+torchrun --nproc_per_node=8 training/train.py ...
+```
+
+Resume with `--resume auto`; intermediate checkpoints rotate via
+`--save-every` / `--keep-last`.
+
+**Verified:** two-process distributed training was executed here and reported
+`DistributedType.MULTI_CPU` with an effective batch that correctly reflects both
+ranks. That required one non-obvious fix — accelerate only selects a distributed
+backend for CPU when `Accelerator(cpu=True)` is passed explicitly. Without it a
+`torchrun`-launched job reports 1 process and silently trains N independent
+copies of the model, which looks like success until the gradients never sync.
 
 ## Reproducibility
 
