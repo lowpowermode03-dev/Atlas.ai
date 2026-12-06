@@ -8,6 +8,21 @@ const r = Router();
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const DEV_TOKENS = process.env.NODE_ENV === "development" || process.env.ALLOW_DEBUG_TOKENS === "true";
 
+/**
+ * First administrator bootstrap.
+ *
+ * A freshly provisioned database has no admin, which is unusable, and a public
+ * "make me admin" endpoint would be an account takeover. So promotion requires
+ * all three of: no admin exists yet, ATLAS_ADMIN_BOOTSTRAP_TOKEN is set on the
+ * gateway (an operator-only secret), and the caller presents that token. It is
+ * one-shot by construction: once an admin exists the path is closed for good.
+ */
+async function bootstrapState() {
+  const { count, error } = await db().from("profiles").select("id", { count: "exact", head: true }).eq("role", "admin");
+  if (error) return { known: false, admins: null as number | null, tokenSet: false };
+  return { known: true, admins: count ?? 0, tokenSet: Boolean(process.env.ATLAS_ADMIN_BOOTSTRAP_TOKEN) };
+}
+
 function needDb(res: any) {
   if (!dbConfigured) { res.status(503).json({ error: "database_unavailable", detail: "Supabase is not configured on this deployment (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)." }); return true; }
   return false;
@@ -40,9 +55,38 @@ r.post("/register", async (req, res) => {
     user_id: profile.id, token_hash: sha(token), expires_at: new Date(Date.now() + 24 * 3600 * 1000).toISOString(),
   });
   const jwt = signToken({ sub: profile.id, email: profile.email, role: profile.role, tier: profile.tier });
+  // Tell the client the truth about the two things it cannot infer: whether mail
+  // was actually sent, and whether this deployment still has no administrator.
+  const bs = await bootstrapState();
+  const bootstrapNote = bs.known && bs.admins === 0
+    ? (bs.tokenSet
+      ? "This deployment has no administrator yet. If you operate it, claim the admin role with your ATLAS_ADMIN_BOOTSTRAP_TOKEN."
+      : "This deployment has no administrator yet, and ATLAS_ADMIN_BOOTSTRAP_TOKEN is not set, so no account can become admin until an operator sets it.")
+    : undefined;
   res.status(201).json({ token: jwt, user: { id: profile.id, email: profile.email, role: profile.role, tier: profile.tier },
     ...(DEV_TOKENS ? { dev_verification_token: token } : {}),
-    note: DEV_TOKENS ? undefined : "Account created. Email verification token was generated; configure SMTP (see docs/DEPLOYMENT.md) to deliver it." });
+    ...(bootstrapNote ? { bootstrap: { available: bs.admins === 0, token_configured: bs.tokenSet, note: bootstrapNote } } : {}),
+    note: DEV_TOKENS ? undefined : "Email verification is not configured on this deployment (SMTP is unset), so no mail was sent. Your account works; email verification stays pending." });
+});
+
+/**
+ * Claim the first administrator role. Requires an empty admin table and the
+ * operator's bootstrap token; fails closed in every other situation.
+ */
+r.post("/claim-admin", requireAuth, async (req: AuthedRequest, res) => {
+  if (needDb(res)) return;
+  const { token } = req.body || {};
+  const expected = process.env.ATLAS_ADMIN_BOOTSTRAP_TOKEN;
+  if (!expected) return res.status(403).json({ error: "bootstrap_disabled", detail: "ATLAS_ADMIN_BOOTSTRAP_TOKEN is not set on this gateway, so no first administrator can be claimed. Set it, then retry." });
+  const { count } = await db().from("profiles").select("id", { count: "exact", head: true }).eq("role", "admin");
+  if ((count ?? 0) > 0) return res.status(409).json({ error: "admin_exists", detail: "An administrator already exists. Ask one to grant you the role from the admin console." });
+  if (!token || String(token) !== expected) return res.status(403).json({ error: "invalid_token", detail: "The bootstrap token does not match this gateway's ATLAS_ADMIN_BOOTSTRAP_TOKEN." });
+  const { data, error } = await db().from("profiles").update({ role: "admin" }).eq("id", req.user!.id).select().single();
+  if (error) return res.status(500).json({ error: "update_failed", detail: error.message });
+  // The role lives in the JWT, so hand back a fresh one rather than letting the
+  // client keep a token that still says member.
+  const jwt = signToken({ sub: data.id, email: data.email, role: data.role, tier: data.tier });
+  res.json({ ok: true, token: jwt, user: { id: data.id, email: data.email, role: data.role, tier: data.tier } });
 });
 
 r.post("/login", async (req, res) => {

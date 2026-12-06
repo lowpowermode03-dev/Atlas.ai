@@ -76,7 +76,31 @@ docker run --env-file apps/api/.env -p 4000:4000 atlas-api
 
 Optional: `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` (OAuth flow),
 `COST_PER_1M_INPUT_TOKENS` / `COST_PER_1M_OUTPUT_TOKENS` (admin cost reporting),
-`SMTP_URL` / `SMTP_FROM` (email delivery), `ATLAS_ENABLE_DEV_MODELS`.
+`SMTP_URL` / `SMTP_FROM` (email delivery), `ATLAS_ENABLE_DEV_MODELS`,
+`ATLAS_ADMIN_BOOTSTRAP_TOKEN`, `ATLAS_SERVERLESS`.
+
+### First administrator
+
+A freshly migrated database has no administrator, and a public "grant me admin"
+endpoint would be an account takeover. Atlas therefore gates promotion on three
+conditions that must all hold: no admin exists yet, `ATLAS_ADMIN_BOOTSTRAP_TOKEN`
+is set on the gateway, and the caller presents that token.
+
+1. Set `ATLAS_ADMIN_BOOTSTRAP_TOKEN` to a long random string on the gateway.
+2. Register the account that should own the deployment.
+3. The registration response reports `bootstrap.available`, and the sign-up form
+   offers a one-time "claim administrator role" step.
+4. `POST /api/auth/claim-admin` with `{"token": "<bootstrap token>"}` promotes the
+   caller and returns a fresh JWT carrying the new role.
+
+Once any administrator exists the path closes permanently, so rotate or unset the
+token afterwards.
+
+### Email delivery
+
+If `SMTP_URL` is unset, no mail is sent. Registration still succeeds, the account
+works, and both the API response and the UI say plainly that verification mail was
+not delivered. Password reset tokens can still be issued from the admin console.
 
 > If `TOKEN_ENCRYPTION_KEY` is missing, `/api/integrations/connect` returns
 > `503 encryption_not_configured` rather than storing credentials in the clear.

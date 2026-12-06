@@ -6,10 +6,16 @@ export interface User {
   tier: "free" | "plus" | "pro" | "enterprise"; email_verified?: boolean; custom_instructions?: string | null;
 }
 
+export interface BootstrapInfo {
+  available: boolean;
+  token_configured: boolean;
+  note: string;
+}
+
 interface AuthCtx {
   user: User | null; loading: boolean; error: string | null;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, displayName?: string) => Promise<{ devToken?: string }>;
+  register: (email: string, password: string, displayName?: string) => Promise<{ devToken?: string; note?: string; bootstrap?: BootstrapInfo }>;
   logout: () => void;
   refresh: () => Promise<void>;
   setUser: (u: User | null) => void;
@@ -48,11 +54,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const register = useCallback(async (email: string, password: string, displayName?: string) => {
     setError(null);
     try {
-      const r = await post<{ token: string; user: User; dev_verification_token?: string }>("/auth/register", {
+      const r = await post<{ token: string; user: User; dev_verification_token?: string; note?: string; bootstrap?: BootstrapInfo }>("/auth/register", {
         email, password, display_name: displayName,
       });
       tokenStore.set(r.token); setUser(r.user);
-      return { devToken: r.dev_verification_token };
+      return { devToken: r.dev_verification_token, note: r.note, bootstrap: r.bootstrap };
     } catch (e: any) {
       setError(e.detail || e.message);
       throw e;
