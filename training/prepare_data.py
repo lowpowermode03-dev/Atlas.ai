@@ -24,9 +24,12 @@ def main():
     args = ap.parse_args()
     seen, docs, skipped = set(), [], 0
     for d in args.input_dirs:
-        for p in pathlib.Path(d).rglob("*"):
+        root = pathlib.Path(d)
+        for p in root.rglob("*"):
             if not p.is_file(): continue
-            if any(part in SKIP_DIRS for part in p.parts): continue
+            # Exclude generated directories within the requested input root, not
+            # the root itself (e.g. an explicitly supplied data/extra corpus).
+            if any(part in SKIP_DIRS for part in p.relative_to(root).parts[:-1]): continue
             if p.suffix.lower() not in {".py",".ts",".tsx",".js",".jsx",".md",".txt",".json",".go",".rs",".java",".c",".cpp",".rb",".php",".swift",".kt",".sql",".sh",".yaml",".yml"}:
                 continue
             try:
@@ -42,7 +45,10 @@ def main():
     stats = {"documents": len(docs), "duplicates_skipped": skipped,
              "chars": sum(len(x) for x in docs)}
     print(json.dumps(stats))
-    if args.stats_out: pathlib.Path(args.stats_out).write_text(json.dumps(stats, indent=2))
+    if args.stats_out:
+        stats_path = pathlib.Path(args.stats_out)
+        stats_path.parent.mkdir(parents=True, exist_ok=True)
+        stats_path.write_text(json.dumps(stats, indent=2))
     if not args.tokenizer:
         print("NOTE: no --tokenizer given; wrote stats only. Train/provide a BPE tokenizer, then re-run to emit .bin")
         return
@@ -61,7 +67,9 @@ def main():
               "Refusing to write a token file that would fail on memmap open.", file=sys.stderr)
         sys.exit(3)
     arr = np.array(chunks, dtype=np.uint16)
-    arr.tofile(args.out)
+    out_path = pathlib.Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    arr.tofile(out_path)
     print(f"wrote {len(arr):,} tokens -> {args.out} ({arr.nbytes:,} bytes)")
 
 if __name__ == "__main__":
