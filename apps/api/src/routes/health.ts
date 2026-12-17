@@ -16,7 +16,9 @@ let lastDbCheck: { at: number; reachable: boolean } = { at: 0, reachable: false 
 r.get("/status", async (_req, res) => {
   const health = await inferenceHealth();
   const reg = loadRegistry();
-  const product = reg.models.filter((m) => m.id !== "atlas-dev-tiny");
+  // Development artifacts are not product models. Key off `kind` so adding a new
+  // dev config cannot accidentally appear in public status counts.
+  const product = reg.models.filter((m) => m.kind !== "development" && m.kind !== "development-smoke-test");
 
   // Probe the database at most once every 20s.
   let dbReachable: boolean | null = null;

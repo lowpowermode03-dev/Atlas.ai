@@ -21,7 +21,7 @@ export default function Home() {
   // The gateway is the only source of truth about itself. If it cannot be
   // reached, say that plainly instead of leaving a half-empty page.
   const offline = apiError instanceof ApiError ? apiError : null;
-  const models = (data?.models || []).filter((m) => m.id !== "atlas-dev-tiny");
+  const models = (data?.models || []).filter((m) => !String(m.id).startsWith("atlas-dev-"));
   const inf = health?.inference;
   const serving = inf?.native_available ?? false;
 
