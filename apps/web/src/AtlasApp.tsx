@@ -97,8 +97,8 @@ export default function AtlasApp() {
             if (!payload || payload === "[DONE]") continue;
             try {
               const data = JSON.parse(payload);
-              if (data.error) throw new Error(data.error.message || "The model returned an error.");
-              const delta = data.choices?.[0]?.delta?.content;
+              if (data.type === "response.failed" || data.type === "error") throw new Error(data.error?.message || data.message || "The model returned an error.");
+              const delta = data.type === "response.output_text.delta" ? data.delta : null;
               if (typeof delta === "string" && delta) updateConversation(conv!.id, c => ({ ...c, messages: c.messages.map(m => m.id === assistantMessage.id ? { ...m, content: m.content + delta } : m) }));
             } catch (e) { if (e instanceof Error && e.message !== "Unexpected end of JSON input") throw e; }
           }
