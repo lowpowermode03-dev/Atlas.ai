@@ -53,7 +53,7 @@ export default async function handler(req, res) {
       method: "POST",
       headers: { "Authorization": `Bearer ${key}`, "Content-Type": "application/json", "Accept": "text/event-stream" },
       body: JSON.stringify({
-        model: MODEL, input: messages, stream: true, temperature: 0.7,
+        model: MODEL, input: messages, stream: true, store: false, temperature: 0.7,
         max_output_tokens: 4096
       }),
       signal: controller.signal
