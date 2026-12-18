@@ -62,5 +62,5 @@ Conversations and preferences are stored in browser localStorage and are not syn
 
 ## Documentation
 
-- [xAI inference API](https://docs.x.ai/developers/rest-api-reference/inference/chat)
+- [xAI inference API](https://docs.grok.com/developers/model-capabilities/text/streaming)
 - [Atlas 5.0 deployment notes](README-ATLAS-5.md)
