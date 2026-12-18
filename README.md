@@ -1,163 +1,66 @@
-# Atlas AI
+# Atlas AI 5.0
 
-An independent AI platform: a family of five general-purpose model generations,
-**Atlas Codex** — a dedicated 10-billion-parameter software engineering
-intelligence — and the software ecosystem around them (chat, browser IDE,
-autonomous agent, integrations, deployments, accounts, admin control center).
+Atlas AI 5.0 is a single-model AI assistant with a free-to-users experience, powered by xAI Grok.
 
-Users sign in with an Atlas account. **No third-party AI keys are ever required.**
-Atlas serves its own models through its own inference service. When that service
-is unavailable, Atlas reports it honestly and never silently falls back to an
-external AI provider.
+## Product
 
----
+- One assistant: **Atlas 5.0**.
+- One inference provider: xAI.
+- Default provider model: `grok-4.7` (override with `ATLAS_GROK_MODEL`).
+- No account creation, subscriptions, paid tiers, model selector, GPU host, or user-supplied API keys.
+- Responsive chat UI with streaming, local conversation history, search, export, custom instructions, copy, regenerate, and dark/light appearance.
+- Vercel deployment with a server-side API proxy.
 
-## What is real in this repository, and what is not
+Atlas 5.0 is the product identity and assistant configuration. The underlying inference model is Grok; this project does not claim that Grok weights have been retrained as an Atlas foundation model.
 
-This project is deliberately explicit about the difference. Read this before
-evaluating anything else.
+## Deploy to Vercel
 
-| Area | Status |
-|---|---|
-| Model architectures, training configs, model cards, eval harnesses | **Implemented** for all six product models |
-| Parameter counts | **Computed** from each architecture by `scripts/calc_params.py` (CI-verified) |
-| Trained production weights | **Not present.** No checkpoint in this repo is a trained Atlas 1.0–5.0 or Codex model |
-| Training pipeline (PyTorch/FSDP/DeepSpeed/safetensors) | **Implemented and executed** — produces real checkpoints; verified here on CPU with the dev-only 56M config |
-| Inference service (batching, queue, SSE, KV cache, quantization) | **Implemented and executed** — serves real Hugging Face checkpoints |
-| Gateway (auth, metering, limits, streaming, tenant isolation) | **Implemented and executed** end-to-end |
-| Frontend (chat, Codex IDE, projects, integrations, deployments, admin) | **Implemented and built** |
-| Integrations (24 providers) | **Real official-API clients.** Nothing is simulated; invalid credentials fail validation |
-| Deployments | **Real Vercel API calls** through the user's own connected account |
-| Admin statistics | **Real aggregates** from `usage_events`, `profiles`, `integrations`, `deployments`, inference health |
+1. Import `lowpowermode03-dev/Atlas.ai` into Vercel.
+2. Use the repository root as the project root.
+3. Add `XAI_API_KEY` under Project Settings → Environment Variables.
+4. Optionally add `ATLAS_GROK_MODEL=grok-4.7`.
+5. Redeploy and open the deployment.
 
-The registry marks every model `architecture_specified` with `weights_present:
-false`. A model only appears as **serving** when a real checkpoint is loaded in
-the inference service. Evaluation results are written only by real evaluation
-runs — no benchmark numbers are pre-filled anywhere.
+The key must be a server-side environment variable. Never name it `VITE_XAI_API_KEY`, put it in frontend code, or commit it to Git.
 
-### Parameter counts (computed, not claimed)
+## Environment variables
 
-| Model | Parameters | Context | Modalities |
+| Variable | Required | Default | Purpose |
 |---|---|---|---|
-| Atlas 1.0 | 1,244,760,064 (1.245B) | 8K | text |
-| Atlas 2.0 | 2,449,902,080 (2.450B) | 16K | text |
-| Atlas 3.0 | 5,865,556,480 (5.866B) | 32K | text |
-| Atlas 4.0 | 9,318,151,168 (9.318B) | 64K | text + image |
-| Atlas 5.0 | 16,559,277,440 (16.559B) | 128K | text + image |
-| Atlas Codex | **9,999,843,840 (10.000B)** | 64K | text |
+| `XAI_API_KEY` | Yes | — | Secret xAI API credential |
+| `ATLAS_GROK_MODEL` | No | `grok-4.7` | xAI inference model |
+| `ATLAS_RATE_LIMIT` | No | `12` | Requests per IP per minute per serverless instance |
 
-Codex is 156,160 parameters from exactly 10,000,000,000 (0.002%). Each generation
-has its own architecture: different width, depth, KV-head ratio, vocabulary and
-positional budget. They are not one checkpoint renamed six times.
-
-`atlas-dev-tiny` (55,976,448 params) exists **only** to exercise the
-train → checkpoint → serve → gateway pipeline on hardware without GPUs. It is
-never presented as a product model and is hidden unless
-`ATLAS_ENABLE_DEV_MODELS=true`.
-
----
-
-## Repository layout
-
-```
-apps/web/              React + TypeScript + Vite + Tailwind + Monaco frontend
-apps/api/              Node + TypeScript + Express gateway (the only public path to inference)
-services/inference/    Internal Atlas inference service (vLLM or Transformers, queue, SSE)
-training/              PyTorch + HF training, evaluation and corpus preparation
-models/registry.json   Single source of truth for model metadata
-models/<id>/           config.json, training.yaml, model_card.md, eval_results.json
-infra/supabase/        PostgreSQL schema, RLS policies, auth tokens, releases
-scripts/               Parameter computation + model directory generation
-tools/                 Development-only harnesses (never deployed)
-docs/                  Deployment, training, and architecture documentation
-```
-
-## Getting started
-
-### 1. Database
-
-Apply the migrations in `infra/supabase/migrations/` to a Supabase project (or any
-PostgreSQL 15+ instance). They create 16 tables, RLS policies for every
-user-owned table, and seed the four usage tiers.
-
-### 2. API gateway
-
-```bash
-cd apps/api
-cp .env.example .env          # fill in SUPABASE_*, JWT_SECRET, TOKEN_ENCRYPTION_KEY
-npm install
-npm run dev                   # http://localhost:4000
-```
-
-### 3. Frontend
+## Local development
 
 ```bash
 cd apps/web
 npm install
-npm run dev                   # http://localhost:5173 (proxies /api to :4000)
+npm run dev
 ```
 
-### 4. Inference (GPU host)
+For local API development, run the Vercel dev server from the repository root after installing the Vercel CLI and setting `XAI_API_KEY`:
 
 ```bash
-pip install -r services/inference/requirements.txt
-ATLAS_INTERNAL_TOKEN=... python3 services/inference/server.py
+vercel dev
 ```
 
-Then, as an administrator, load a trained checkpoint from the Admin → Models tab
-(or `POST /api/models/:id/load`). Until then, `/api/status` reports
-`native_available: false` and chat returns an honest `503` — by design.
+## API
 
-See `docs/DEPLOYMENT.md` and `docs/TRAINING.md` for the full runbook.
+- `POST /api/atlas-chat` — streams a Grok chat completion using the configured model.
+- `GET /api/atlas-health` — reports whether the server-side key is configured, without exposing it.
 
----
+## Free access is not free inference
 
-## The nine surfaces
+Atlas does not charge end users or offer paid subscriptions. xAI API requests are still billed to the owner of the API key. Set a spending budget and alerts in the xAI console. Use Vercel Firewall or a shared rate-limiting service before exposing the endpoint publicly.
 
-- **Home** — honest service status, model family, platform entry points.
-- **Chat** — streaming, multiple conversations, per-conversation model switching,
-  history search, file uploads, regeneration, stop, custom instructions.
-- **Models** — registry-driven specs, architectures, release history, eval state.
-- **Codex** — Monaco IDE with file explorer, tabs, diffs, project search,
-  dependency graph, sandboxed terminal and test runner, seven agent modes.
-- **Projects** — workspaces of indexed files with semantic search and dependency
-  analysis; the substrate the agent edits.
-- **Repositories** — real GitHub browse/edit/branch/commit/PR/issue/review/Actions.
-- **Integrations** — 24 providers, validated credentials, encrypted at rest.
-- **Deployments** — live Vercel deployments, build logs, rollback.
-- **Settings / Admin** — accounts, tiers, usage, and the operations dashboard.
+The included in-memory limiter is only a lightweight per-instance safeguard. Serverless instances can scale independently and reset, so it is not a global quota, abuse-proofing system, or DDoS defense. There is no technically honest way to promise unlimited public API usage at zero operating cost while using a paid inference provider.
 
-## Security model
+## Privacy
 
-- The inference service is internal-only and token-authenticated. It is never
-  publicly routable; the gateway is the single public entry point.
-- Every API route authenticates the JWT and scopes queries to the caller's
-  `user_id`. Cross-tenant access is not possible through the API.
-- Integration credentials are validated against the provider, then encrypted with
-  AES-256-GCM before storage, and never returned to the browser.
-- RLS is enabled on every table. The `integrations` table has **no** policy, so
-  PostgREST cannot read credentials; only the backend service role can.
-- Usage limits and model enable/disable gates are enforced server-side.
-- Destructive operations (file deletion, production deployment) pause the agent
-  and require explicit confirmation.
+Conversations and preferences are stored in browser localStorage and are not synced across devices. Messages are sent to xAI for inference. Avoid entering credentials, secrets, or sensitive information.
 
-## Tests performed in this repository
+## Documentation
 
-- `scripts/calc_params.py` — architecture → parameter counts (CI gate).
-- API: register → verify → login → project → nested file writes → search →
-  dependency graph → sandboxed terminal → conversation → streaming completion →
-  usage metering → limits → admin aggregation → model disable gate → account deletion.
-- Training: `--smoke-test` instantiates 55,976,448 parameters (matching the
-  registry), runs real optimisation steps, writes safetensors + tokenizer.
-- Training, non-smoke: a 5,377,280-parameter model trained on 282,076 real tokens
-  with a real 1,788-entry BPE tokenizer, then loaded back and sampled. Adding
-  bf16/fp16 selection by GPU compute capability and the missing tokenizer script
-  made real runs possible; `docs/COLAB.md` covers running it on a T4.
-- Inference: loads that checkpoint, serves JSON and SSE completions, reports
-  `503 native_inference_unavailable` when no checkpoint is loaded.
-- Integrations: credential validation rejects bad tokens with the provider's real
-  error response.
-
-## License
-
-Apache-2.0. See `LICENSE`.
+- [xAI inference API](https://docs.grok.com/developers/model-capabilities/text/streaming)
+- [Atlas 5.0 deployment notes](README-ATLAS-5.md)
