@@ -49,12 +49,12 @@ export default async function handler(req, res) {
   const timeout = setTimeout(() => controller.abort(), 55_000);
   res.on("close", () => controller.abort());
   try {
-    const upstream = await fetch("https://api.x.ai/v1/chat/completions", {
+    const upstream = await fetch("https://api.grok.com/v1/responses", {
       method: "POST",
       headers: { "Authorization": `Bearer ${key}`, "Content-Type": "application/json", "Accept": "text/event-stream" },
       body: JSON.stringify({
-        model: MODEL, messages, stream: true, temperature: 0.7,
-        max_tokens: 4096
+        model: MODEL, input: messages, stream: true, temperature: 0.7,
+        max_output_tokens: 4096
       }),
       signal: controller.signal
     });
