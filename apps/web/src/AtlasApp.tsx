@@ -5,7 +5,6 @@ type Message = { id: string; role: "user" | "assistant"; content: string; create
 type Conversation = { id: string; title: string; updatedAt: number; messages: Message[] };
 const STORAGE = "atlas5.conversations.v1";
 const SETTINGS = "atlas5.settings.v1";
-const welcome = "I'm Atlas 5.0. What are we working on today?";
 const suggestions = [
   ["Build something", "Help me design and build a production-ready web application."],
   ["Understand code", "Explain this code clearly, including how its parts work together."],
@@ -58,7 +57,7 @@ export default function AtlasApp() {
     setConversations(prev => prev.filter(c => c.id !== id));
     if (activeId === id) setActiveId(null);
   };
-  const send = async (override?: string) => {
+  const send = async (override?: string, retryHistory?: Message[]) => {
     const text = (override ?? draft).trim();
     if (!text || busy) return;
     let conv = active;
@@ -68,14 +67,15 @@ export default function AtlasApp() {
     }
     const userMessage: Message = { id: makeId(), role: "user", content: text, createdAt: Date.now() };
     const assistantMessage: Message = { id: makeId(), role: "assistant", content: "", createdAt: Date.now() };
-    const nextMessages = [...conv.messages, userMessage, assistantMessage];
+    const history = retryHistory || [...conv.messages, userMessage];
+    const nextMessages = [...history, assistantMessage];
     updateConversation(conv.id, c => ({ ...c, title: c.messages.length ? c.title : titleFrom(text), updatedAt: Date.now(), messages: nextMessages }));
     setDraft(""); setError(""); setBusy(true);
     const controller = new AbortController(); abortRef.current = controller;
     try {
       const response = await fetch("/api/atlas-chat", {
         method: "POST", headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-        body: JSON.stringify({ messages: nextMessages.slice(0, -1).map(m => ({ role: m.role, content: m.content })), instructions }),
+        body: JSON.stringify({ messages: history.map(m => ({ role: m.role, content: m.content })), instructions }),
         signal: controller.signal
       });
       if (!response.ok) {
@@ -112,15 +112,8 @@ export default function AtlasApp() {
   const regenerate = () => {
     if (!active || busy || messages.length < 2) return;
     const prior = messages.slice(0, -1);
-    updateConversation(active.id, c => ({ ...c, messages: prior }));
-    setTimeout(() => {
-      const lastUser = prior.filter(m => m.role === "user").at(-1);
-      if (lastUser) {
-        updateConversation(active.id, c => ({ ...c, messages: c.messages.filter(m => m.id !== lastUser.id) }));
-        setActiveId(active.id);
-        void send(lastUser.content);
-      }
-    }, 0);
+    const lastUser = prior.filter(m => m.role === "user").at(-1);
+    if (lastUser) void send(lastUser.content, prior);
   };
   const exportChats = () => {
     const blob = new Blob([JSON.stringify(conversations, null, 2)], { type: "application/json" });
